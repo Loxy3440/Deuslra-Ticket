@@ -141,12 +141,15 @@ function normalizeBlocked(input) {
   return out.slice(0, 300);
 }
 
+// Kayıtlı ayar okunurken (lenient) bozuk tek bir buton/komut bütün ayarı çöpe atmasın diye atlanır; panelden kaydederken ise hata verilir.
+let LENIENT = false;
+
 // Ticket kanalındaki ek butonlar: her biri bir eyleme bağlanır (kişi ekle, kapat, özel cevap...)
 function normalizeTicketButtons(input) {
   const raw = Array.isArray(input) ? input : [];
   if (raw.length > 20) throw new ConfigError('En fazla 20 ek buton olabilir.');
   const used = new Set();
-  return raw.map((b, i) => {
+  return raw.flatMap((b, i) => {
     const action = ACTIONS[b?.action] ? b.action : 'reply';
     const label = str(b?.label, 80);
     if (!label) throw new ConfigError(`${i + 1}. ek butonun adı boş olamaz.`);
@@ -154,8 +157,11 @@ function normalizeTicketButtons(input) {
     while (used.has(id)) id = `${id.slice(0, 26)}-${i + 1}`;
     used.add(id);
     const response = str(b?.response, 1500);
-    if (action === 'reply' && !response) throw new ConfigError(`"${label}" butonu "Özel cevap" olarak ayarlı ama cevap metni boş.`);
-    return {
+    if (action === 'reply' && !response) {
+      if (LENIENT) { console.warn(`[CONFIG] "${label}" butonu atlandı (özel cevap boş ya da eylem tanınmıyor).`); return []; }
+      throw new ConfigError(`"${label}" butonu "Özel cevap" olarak ayarlı ama cevap metni boş.`);
+    }
+    return [{
       id, label, emoji: str(b?.emoji, 64),
       color: BUTTON_COLORS.includes(b?.color) ? b.color : 'secondary',
       action,
@@ -165,7 +171,7 @@ function normalizeTicketButtons(input) {
       roleIds: [...new Set((Array.isArray(b?.roleIds) ? b.roleIds : []).map(cleanId).filter(Boolean))].slice(0, 10),
       cooldownSeconds: clampInt(b?.cooldownSeconds, 0, 86400, 0),
       response,
-    };
+    }];
   });
 }
 
@@ -179,6 +185,7 @@ function normalizeCommands(input, d) {
   const seen = new Map();
   const nameRe = /^[a-z0-9çğıöşü_-]{1,20}$/;
   const checkName = (n, label) => {
+    if (LENIENT && (!nameRe.test(n) || seen.has(n))) { console.warn(`[CONFIG] "${n}" adı geçersiz ya da çift, atlandı.`); return null; }
     if (!nameRe.test(n)) throw new ConfigError(`Komut adı geçersiz: "${n}" (${label}). Küçük harf, rakam, - ve _ kullan, en fazla 20 karakter.`);
     if (seen.has(n)) throw new ConfigError(`"${n}" adı iki yerde kullanılmış. Her komut ve ek ad benzersiz olmalı.`);
     seen.set(n, true);
@@ -186,11 +193,12 @@ function normalizeCommands(input, d) {
   };
   const rawList = Array.isArray(k.list) ? k.list : d.list;
   if (rawList.length > 40) throw new ConfigError('En fazla 40 komut olabilir.');
-  const list = rawList.map((cmd, i) => {
+  let list = rawList.map((cmd, i) => {
     const action = ACTIONS[cmd?.action] ? cmd.action : 'reply';
     const name = checkName(cleanCmdName(cmd?.name, prefix), `${i + 1}. komut`);
+    if (name === null) return null;
     const aliases = (Array.isArray(cmd?.aliases) ? cmd.aliases : String(cmd?.aliases ?? '').split(/[\s,]+/))
-      .map(a => cleanCmdName(a, prefix)).filter(Boolean).slice(0, 5).map(a => checkName(a, `${name} için ek ad`));
+      .map(a => cleanCmdName(a, prefix)).filter(Boolean).slice(0, 5).map(a => checkName(a, `${name} için ek ad`)).filter(Boolean);
     return {
       id: slug(cmd?.id || name) || `komut-${i + 1}`,
       name, aliases, action,
@@ -203,6 +211,8 @@ function normalizeCommands(input, d) {
       response: str(cmd?.response, 1500),
     };
   });
+  list = list.filter(Boolean);
+  if (LENIENT) list = list.filter(c => { const ok = !(c.action === 'reply' && !c.response); if (!ok) console.warn(`[CONFIG] "${c.name}" komutu atlandı (özel cevap boş ya da eylem tanınmıyor).`); return ok; });
   if (list.some(c => c.action === 'reply' && !c.response)) {
     const bad = list.find(c => c.action === 'reply' && !c.response);
     throw new ConfigError(`"${bad.name}" komutu "Özel cevap" olarak ayarlı ama cevap metni boş.`);
@@ -362,11 +372,12 @@ function normalizeConfig(input) {
 function readConfig() {
   let raw = db.get('config');
   if (!raw) raw = readJson(EXAMPLE_PATH) || defaultConfig();
+  LENIENT = true;
   try { return normalizeConfig(raw); }
   catch (err) {
     console.error('[CONFIG] Ayar dosyası hatalı, varsayılan kullanılıyor:', err.message);
     try { return normalizeConfig(defaultConfig()); } catch { return defaultConfig(); } // varsayılan da normalize edilsin (eksik bölüm kalmasın)
-  }
+  } finally { LENIENT = false; }
 }
 
 function writeConfig(input) {
