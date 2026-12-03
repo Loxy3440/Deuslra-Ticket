@@ -1,5 +1,4 @@
-const { ActionRowBuilder, ActivityType, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits, StringSelectMenuBuilder } = require('discord.js');
-const { okEmoji } = require('./openMessages');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
 const db = require('./db');
 const { msg: baseMsg } = require('./messages');
 const { isStaff } = require('./permissions');
@@ -39,63 +38,44 @@ function parseDuration(text) {
   return last === s.length ? total : 0;
 }
 
-// ---- Şartlar ----
-// requirements: { roleIds, serverTag, statusText, voiceMinutes, messages, invites }
-// Mesaj / ses / invite sayıları ÇEKİLİŞ BAŞLADIKTAN sonrasını sayar. Şartlar katılımı engellemez:
-// çekiliş bitince kazananlar kontrol edilir, şartı yapmayan "kazanmadı" sayılır ve tekrar çekilebilir.
-const emptyReq = () => ({ roleIds: [], serverTag: false, statusText: '', voiceMinutes: 0, messages: 0, invites: 0 });
-function cleanReq(r) {
-  const x = r && typeof r === 'object' ? r : {};
-  const int = (v, max) => Math.min(Math.max(parseInt(v, 10) || 0, 0), max);
+const okUrl = u => (/^https?:\/\/\S+$/i.test(String(u || '').trim()) ? String(u).trim().slice(0, 1000) : '');
+function normExtra(x = {}) {
   return {
-    roleIds: [...new Set((Array.isArray(x.roleIds) ? x.roleIds : []).map(String).filter(id => /^\d{5,25}$/.test(id)))].slice(0, 10),
-    serverTag: x.serverTag === true || x.serverTag === 'true',
-    statusText: String(x.statusText || '').trim().slice(0, 100),
-    voiceMinutes: int(x.voiceMinutes, 100000),
-    messages: int(x.messages, 100000),
-    invites: int(x.invites, 10000),
+    description: String(x.description || '').trim().slice(0, 1500),
+    thumbnailUrl: okUrl(x.thumbnailUrl), imageUrl: okUrl(x.imageUrl),
+    pingName: String(x.pingName || '').trim().slice(0, 100),
+    remindMinutes: Math.min(Math.max(parseInt(x.remindMinutes, 10) || 0, 0), 43200),
   };
 }
-const hasReq = g => { const r = g?.requirements; return Boolean(r && (r.roleIds?.length || r.serverTag || r.statusText || r.voiceMinutes || r.messages || r.invites)); };
-function ensure(g) { g.requirements ||= emptyReq(); g.progress ||= {}; g.checks ||= {}; g.replaced ||= {}; return g; }
-const prog = (g, uid) => (g.progress[uid] ||= { messages: 0, voiceMs: 0, invitedIds: [] });
-
-// ".gstart 1h 3 Ödül | invite=2 mesaj=50 ses=30 tag rol=<@&ID> durum=.gg/deuslra" -> { ms, winners, prize, req }
-function parseReqFlags(text) {
-  const req = emptyReq();
-  for (const tok of String(text || '').trim().split(/\s+/).filter(Boolean)) {
-    const [k0, ...v0] = tok.split('=');
-    const k = k0.toLowerCase(); const v = v0.join('='); const n = parseInt(v, 10) || 0;
-    if (['invite', 'davet'].includes(k)) req.invites = n;
-    else if (['mesaj', 'msg'].includes(k)) req.messages = n;
-    else if (['ses', 'voice'].includes(k)) req.voiceMinutes = n;
-    else if (['tag', 'etiket'].includes(k)) req.serverTag = !['0', 'false', 'hayir', 'hayır', 'no'].includes(v.toLowerCase());
-    else if (['rol', 'role'].includes(k)) { const id = (v.match(/\d{5,25}/) || [])[0]; if (id) req.roleIds.push(id); }
-    else if (['durum', 'status'].includes(k)) req.statusText = v;
-  }
-  return cleanReq(req);
+// Şartlar: --tag X --durum Y --rol @rol --ses 30 --mesaj 50 --invite 2
+function normConds(c = {}) {
+  const n = (v, max) => Math.min(Math.max(parseInt(v, 10) || 0, 0), max);
+  return {
+    tag: String(c.tag || '').trim().slice(0, 40), status: String(c.status || '').trim().slice(0, 60),
+    roleId: String(c.roleId || '').replace(/\D/g, '').slice(0, 25), voiceMinutes: n(c.voiceMinutes, 100000),
+    messages: n(c.messages, 100000), invites: n(c.invites, 1000),
+  };
+}
+const hasConds = c => Boolean(c && (c.tag || c.status || c.roleId || c.voiceMinutes || c.messages || c.invites));
+function extractConds(rest) {
+  const conds = {}, extra = {};
+  const ekeys = { aciklama: 'description', açıklama: 'description', desc: 'description', description: 'description', thumb: 'thumbnailUrl', kucuk: 'thumbnailUrl', thumbnail: 'thumbnailUrl', resim: 'imageUrl', buyuk: 'imageUrl', image: 'imageUrl', bildirim: 'pingName', ping: 'pingName', hatirlat: 'remindMinutes', remind: 'remindMinutes' };
+  const keys = { tag: 'tag', durum: 'status', status: 'status', rol: 'roleId', role: 'roleId', ses: 'voiceMinutes', voice: 'voiceMinutes', mesaj: 'messages', messages: 'messages', invite: 'invites', davet: 'invites' };
+  const text = String(rest || '').replace(/--(\w+)\s+((?:(?!\s--\w).)*)/gs, (m, k, v) => { const lk = k.toLowerCase(); if (ekeys[lk]) { extra[ekeys[lk]] = v.trim(); return ''; } const key = keys[lk]; if (!key) return m; conds[key] = v.trim(); return ''; }).trim();
+  return { text, conds: normConds(conds), extra: normExtra(extra) };
 }
 
-// ".gstart 1h 3 Ödül adı" -> { ms, winners, prize, req }
-function parseStart(rest, allowFlags = true) {
-  const raw = String(rest || '');
-  const bar = allowFlags ? raw.indexOf('|') : -1;
-  const head = bar >= 0 ? raw.slice(0, bar) : raw;
-  let host = '';
-  const flagText = bar >= 0 ? raw.slice(bar + 1).split(/\s+/).filter(t => {
-    const m = /^(?:duzenleyen|düzenleyen|host)=(.*)$/i.exec(t);
-    if (m) { host = (m[1].match(/\d{5,25}/) || [])[0] || ''; return false; }
-    return true;
-  }).join(' ') : '';
-  const req = bar >= 0 ? parseReqFlags(flagText) : emptyReq();
-  const parts = head.trim().split(/\s+/).filter(Boolean);
+// ".gstart 1h 3 Ödül adı --invite 2" -> { ms, winners, prize, conds }
+function parseStart(raw) {
+  const { text: rest, conds, extra } = extractConds(raw);
+  const parts = String(rest || '').trim().split(/\s+/).filter(Boolean);
   if (parts.length < 2) return null;
   const ms = parseDuration(parts[0]);
   let winners = 1, from = 1;
   if (parts.length > 2 && /^\d{1,2}$/.test(parts[1])) { winners = Number(parts[1]); from = 2; }
   const prize = parts.slice(from).join(' ').slice(0, 200);
   if (!prize) return null;
-  return { ms, winners: Math.min(Math.max(winners, 1), 20), prize, req, host };
+  return { ms, winners: Math.min(Math.max(winners, 1), 20), prize, conds, extra };
 }
 
 const mentionList = ids => ids.map(id => `• <@${id}>`).join('\n');
@@ -105,509 +85,224 @@ function pick(pool, n) {
   return a.slice(0, n);
 }
 
-// ---------- Şart takibi (mesaj / ses / invite) ----------
-// Sadece çalışan çekilişlerin kayıtlarına yazılır; kayıtlar 10 sn'de bir toplu kaydedilir.
-const runningFast = () => Object.values(data().items).filter(g => g.status === 'running');
-let saveTimer = null;
-const scheduleSave = () => { if (saveTimer) return; saveTimer = setTimeout(() => { saveTimer = null; save(); }, 10000); };
-function flush() { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; save(); } }
-
-// Mesaj: spam ile şişirilmesin diye aynı kişiden 3 sn içindeki mesajlar tek sayılır.
-const MSG_GAP_MS = 3000;
-const lastCount = new Map();
-function trackMessage(message) {
-  if (!message.guild || message.author?.bot) return;
-  const gs = runningFast().filter(g => g.guildId === message.guild.id && g.requirements?.messages > 0);
-  if (!gs.length) return;
-  const uid = message.author.id; const now = Date.now();
-  if (now - (lastCount.get(uid) || 0) < MSG_GAP_MS) return;
-  if (lastCount.size > 5000) lastCount.clear();
-  lastCount.set(uid, now);
-  for (const g of gs) { ensure(g); prog(g, uid).messages += 1; }
-  scheduleSave();
-}
-
-// Ses: kanala girince oturum açılır, çıkınca (AFK kanalı sayılmaz) çalışan çekilişlere süre eklenir.
-const sessions = new Map(); // "guildId:userId" -> başlangıç zamanı
-function openSession(guildId, uid) { const k = `${guildId}:${uid}`; if (!sessions.has(k)) sessions.set(k, Date.now()); }
-function closeSession(guildId, uid) {
-  const k = `${guildId}:${uid}`; const start = sessions.get(k);
-  if (!start) return;
-  sessions.delete(k);
-  const end = Date.now(); let changed = false;
-  for (const g of runningFast()) {
-    if (g.guildId !== guildId || !g.requirements?.voiceMinutes) continue;
-    const ms = end - Math.max(start, g.createdAt || 0);
-    if (ms > 0) { ensure(g); prog(g, uid).voiceMs += ms; changed = true; }
-  }
-  if (changed) scheduleSave();
-}
-function voiceUpdate(oldS, newS) {
-  const member = newS.member || oldS.member;
-  if (!member || member.user?.bot) return;
-  const inVoice = s => Boolean(s.channelId) && s.channelId !== s.guild.afkChannelId;
-  const was = inVoice(oldS), now = inVoice(newS);
-  if (!was && now) openSession(newS.guild.id, member.id);
-  else if (was && !now) closeSession(newS.guild.id, member.id);
-}
-function seedVoice(client) {
-  for (const guild of client.guilds.cache.values()) {
-    for (const vs of guild.voiceStates.cache.values()) {
-      if (vs.channelId && vs.channelId !== guild.afkChannelId && !vs.member?.user?.bot) openSession(guild.id, vs.id);
-    }
-  }
-}
-// Çekiliş biterken açık kalan oturumların bitişe kadarki kısmı kayda geçirilir.
-function flushVoice(g) {
-  if (!g.requirements?.voiceMinutes) return;
-  const end = g.endedAt || Date.now();
-  for (const [k, start] of sessions) {
-    const [gid, uid] = k.split(':');
-    if (gid !== g.guildId) continue;
-    const ms = end - Math.max(start, g.createdAt || 0);
-    if (ms > 0) { ensure(g); prog(g, uid).voiceMs += ms; }
-  }
-}
-function voiceMsOf(g, uid) {
-  let ms = g.progress?.[uid]?.voiceMs || 0;
-  const start = sessions.get(`${g.guildId}:${uid}`);
-  if (g.status === 'running' && start) ms += Math.max(0, Date.now() - Math.max(start, g.createdAt || 0));
-  return ms;
-}
-
-// Invite: kim kimin davetiyle girdi, davet önbelleğinin farkından bulunur (GUILD_MEMBERS_INTENT + Sunucuyu Yönet izni gerekir).
-const inviteCache = new Map(); // guildId -> Map(code -> { uses, maxUses, inviterId })
-async function cacheInvites(guild) {
-  const invs = await guild.invites.fetch().catch(() => null);
-  if (!invs) return null;
-  const map = new Map(invs.map(i => [i.code, { uses: i.uses || 0, maxUses: i.maxUses || 0, inviterId: i.inviter?.id || '' }]));
-  inviteCache.set(guild.id, map);
-  return map;
-}
-async function onMemberJoin(member) {
-  if (member.user?.bot) return;
-  const guild = member.guild;
-  if (!runningFast().some(g => g.guildId === guild.id && g.requirements?.invites > 0)) { cacheInvites(guild).catch(() => null); return; }
-  const before = inviteCache.get(guild.id);
-  const after = await cacheInvites(guild);
-  if (!before || !after) return;
-  let used = null;
-  for (const [code, a] of after) { if (a.uses > (before.get(code)?.uses || 0)) { used = a; break; } }
-  if (!used) for (const [code, b] of before) { if (!after.has(code) && b.maxUses && b.uses + 1 >= b.maxUses) { used = b; break; } } // son hakkı kullanılıp silinen davet
-  if (!used?.inviterId || used.inviterId === member.id) return;
-  let changed = false;
-  for (const g of runningFast()) {
-    if (g.guildId !== guild.id || !g.requirements?.invites) continue;
-    const p = prog(ensure(g), used.inviterId);
-    if (!p.invitedIds.includes(member.id)) { p.invitedIds.push(member.id); changed = true; }
-  }
-  if (changed) scheduleSave();
-}
-// Davet ettiği kişi sunucudan çıkarsa davet sayısından düşer.
-function onMemberLeave(member) {
-  let changed = false;
-  for (const g of runningFast()) {
-    if (g.guildId !== member.guild.id || !g.requirements?.invites) continue;
-    for (const p of Object.values(g.progress || {})) {
-      const i = p.invitedIds?.indexOf(member.id);
-      if (i >= 0) { p.invitedIds.splice(i, 1); changed = true; }
-    }
-  }
-  if (changed) scheduleSave();
-}
-
-// Şart listesi (embed ve mesajlarda gösterilen satırlar)
-function reqItems(config, g) {
-  const r = g.requirements || {}; const m = (k, v) => baseMsg(config, k, v); const out = [];
-  if (r.roleIds?.length) out.push({ key: 'role', label: m('gwReqRole', { roles: r.roleIds.map(id => `<@&${id}>`).join(' ') }) });
-  if (r.serverTag) out.push({ key: 'tag', label: m('gwReqTag') });
-  if (r.statusText) out.push({ key: 'status', label: m('gwReqStatus', { text: r.statusText }) });
-  if (r.voiceMinutes) out.push({ key: 'voice', label: m('gwReqVoice', { n: String(r.voiceMinutes) }), need: r.voiceMinutes });
-  if (r.messages) out.push({ key: 'messages', label: m('gwReqMessages', { n: String(r.messages) }), need: r.messages });
-  if (r.invites) out.push({ key: 'invites', label: m('gwReqInvites', { n: String(r.invites) }), need: r.invites });
-  return out;
-}
-
-// Bir kişinin şartları sağlayıp sağlamadığı: { ok, results: [{ key, label, ok, cur?, need? }] }
-async function evaluate({ client, config, g, userId }) {
-  const r = g.requirements || {};
-  const guild = client.guilds.cache.get(g.guildId) || await client.guilds.fetch(g.guildId).catch(() => null);
-  const member = guild ? (guild.members.cache.get(userId) || await guild.members.fetch(userId).catch(() => null)) : null;
-  const p = g.progress?.[userId] || {};
-  const results = [];
-  for (const it of reqItems(config, g)) {
-    let ok = false; let cur;
-    if (member) {
-      if (it.key === 'role') ok = r.roleIds.every(id => member.roles.cache.has(id));
-      else if (it.key === 'tag') {
-        const user = await client.users.fetch(userId, { force: true }).catch(() => member.user);
-        const pg = user?.primaryGuild; // sunucu etiketi: profilde takılı ve bu sunucunun etiketi olmalı
-        ok = Boolean(pg && pg.identityGuildId === g.guildId && pg.identityEnabled !== false);
-      } else if (it.key === 'status') {
-        const act = (guild.presences?.cache?.get(userId)?.activities || []).find(a => a.type === ActivityType.Custom);
-        ok = Boolean(act?.state) && act.state.toLowerCase().includes(r.statusText.toLowerCase());
-      } else if (it.key === 'voice') { cur = Math.floor(voiceMsOf(g, userId) / 60000); ok = cur >= it.need; }
-      else if (it.key === 'messages') { cur = p.messages || 0; ok = cur >= it.need; }
-      else if (it.key === 'invites') { cur = p.invitedIds?.length || 0; ok = cur >= it.need; }
-    } else if (it.need) cur = 0;
-    results.push({ ...it, ok, cur });
-  }
-  return { ok: results.every(x => x.ok), results };
-}
-async function checkAndStore({ client, config, g, userId }) {
-  ensure(g);
-  const res = await evaluate({ client, config, g, userId });
-  g.checks[userId] = { ok: res.ok, failed: res.results.filter(x => !x.ok).map(x => x.need ? `${x.label} (${x.cur}/${x.need})` : x.label), at: Date.now() };
-  return res;
-}
-
-// ---------- Embed şablonları ----------
-// Çekiliş embed'lerinin her parçası Panel > Çekiliş > Çekiliş mesajları'ndan düzenlenir; {prize} {winners} {entries} {host} {ends} {user} gibi değişkenler kullanılabilir.
-const hexColor = v => { const m = /^#?([0-9a-f]{6})$/i.exec(String(v || '').trim()); return m ? parseInt(m[1], 16) : null; };
-const httpUrl = v => { const t = String(v || '').trim(); return /^https?:\/\/\S+$/i.test(t) ? t.slice(0, 500) : null; };
-
-function tplVars(config, g, extra = {}) {
-  const entries = g.entries || [];
+function runningEmbed(config, g) {
   const m = k => baseMsg(config, k);
-  const ids = extra.ids || g.winners || [];
-  return {
-    prize: g.prize, winnercount: String(g.winnersCount), winners: mentionList(ids), entries: String(entries.length),
-    participants: entries.length ? `${entries.slice(0, 15).map(id => `<@${id}>`).join(' ')}${entries.length > 15 ? ` +${entries.length - 15}` : ''}` : '—',
-    host: `<@${g.hostId}>`, id: g.id, brand: config.brandName,
-    ends: `<t:${unix(g.endsAt)}:R>`, endsfull: `<t:${unix(g.endsAt)}:f>`, started: g.createdAt ? `<t:${unix(g.createdAt)}:R>` : '',
-    role: g.roleId ? `<@&${g.roleId}>` : '', channel: `<#${g.channelId}>`,
-    requirements: hasReq(g) ? reqItems(config, g).map(x => `• ${x.label}`).join('\n') : '',
-    claimbtn: m('gwClaimBtn'), note: m('gwResultReqNote'), hostname: g.hostTag || '', state: '', you: '', myrequirements: '', claimhours: String(config.giveaways?.claimHours || '∞'),
-    status: hasReq(g) ? ids.map(id => {
-      const c = g.checks?.[id];
-      return c && c.ok === false ? baseMsg(config, 'gwStatusFail', { user: `<@${id}>`, missing: c.failed.join(', ') }) : baseMsg(config, 'gwStatusOk', { user: `<@${id}>` });
-    }).join('\n') : '',
-    ...extra,
-  };
-}
-
-// Alan tanımları: id -> [ad anahtarı, değer anahtarı, yan yana mı]
-const BASE_FIELDS = {
-  prize: ['gwFieldPrize', 'gwValPrize', true], winners: ['gwFieldWinners', 'gwValWinners', true], ends: ['gwFieldEnds', 'gwValEnds', true],
-  host: ['gwFieldHost', 'gwValHost', true], entries: ['gwFieldEntries', 'gwValEntries', true], role: ['gwFieldRole', 'gwValRole', true],
-  reqs: ['gwFieldReqs', 'gwValReqs', false], status: ['gwFieldStatus', 'gwValStatus', false],
-};
-const RUN_FIELDS = { ...BASE_FIELDS, x1: ['gwRunX1Name', 'gwRunX1Val', false], x2: ['gwRunX2Name', 'gwRunX2Val', false] };
-const RES_FIELDS = { ...BASE_FIELDS, reqs: ['gwFieldReqs', 'gwValReqsRes', false], x1: ['gwResX1Name', 'gwResX1Val', false], x2: ['gwResX2Name', 'gwResX2Val', false] };
-
-// Discord alan sınırı (1024): uzunsa satır ortasından değil, son tam satırdan keser
-const cutLines = (t, max) => { if (t.length <= max) return t; const c = t.slice(0, max - 2); const i = c.lastIndexOf('\n'); return `${i > 200 ? c.slice(0, i) : c}\n…`; };
-
-function templEmbed(config, g, vars, o) {
-  const m = k => baseMsg(config, k, vars);
-  const e = new EmbedBuilder().setColor(hexColor(m(o.colorKey)) ?? o.defColor);
-  const title = m(o.titleKey).trim(); if (title) e.setTitle(title.slice(0, 256));
-  const desc = (o.desc ?? m(o.descKey)).trim(); if (desc) e.setDescription(desc.slice(0, 4000));
-  const author = o.authorKey ? m(o.authorKey).trim() : ''; if (author) e.setAuthor({ name: author.slice(0, 256) });
-  const thumb = o.thumbKey && httpUrl(m(o.thumbKey)); if (thumb) e.setThumbnail(thumb);
-  const image = o.imageKey && httpUrl(m(o.imageKey)); if (image) e.setImage(image);
-  const inlineOn = !/^(hay[ıi]r|no|false|0)$/i.test(baseMsg(config, 'gwFieldsInline').trim());
-  const fields = [];
-  for (const id of baseMsg(config, o.orderKey).toLowerCase().split(/[\s,;|]+/).filter(Boolean)) {
-    const def = o.fields[id]; if (!def) continue;
-    const name = m(def[0]).trim(), value = m(def[1]).trim();
-    if (!name || !value || fields.some(f => f.id === id)) continue;
-    fields.push({ id, name: name.slice(0, 256), value: cutLines(value, 1024), inline: def[2] && inlineOn });
-  }
-  if (fields.length) e.addFields(fields.slice(0, 25).map(({ name, value, inline }) => ({ name, value, inline })));
-  const footer = o.footerKey ? m(o.footerKey).trim() : ''; if (footer) e.setFooter({ text: footer.slice(0, 2048) });
+  const e = new EmbedBuilder().setColor(config.colors.main)
+    .setTitle(`${m('gwRunningTitle')} · ${g.prize}`.slice(0, 256))
+    .addFields(
+      { name: m('gwFieldPrize'), value: g.prize.slice(0, 1000), inline: true },
+      { name: m('gwFieldWinners'), value: String(g.winnersCount), inline: true },
+      { name: m('gwFieldEnds'), value: `<t:${unix(g.endsAt)}:R> (<t:${unix(g.endsAt)}:f>)`, inline: true },
+      { name: m('gwFieldHost'), value: `<@${g.hostId}>`, inline: true },
+      { name: m('gwFieldEntries'), value: String(g.entries.length), inline: true },
+    )
+    .setFooter({ text: `ID: ${g.id} • ${config.brandName}` });
+  if (g.description) e.setDescription(g.description); // açıklama sadece yazıldıysa görünür
+  const thumb = g.thumbnailUrl || config.giveaways.thumbnailUrl, image = g.imageUrl || config.giveaways.imageUrl;
+  if (thumb) e.setThumbnail(thumb);
+  if (image) e.setImage(image);
+  const lines = condLines(config, g.conds);
+  if (lines.length) e.addFields({ name: m('gwFieldConds'), value: lines.join('\n').slice(0, 1024) });
   return e;
 }
-const RUN_KEYS = { titleKey: 'gwRunTitle', descKey: 'gwRunDesc', colorKey: 'gwRunColor', authorKey: 'gwRunAuthor', thumbKey: 'gwRunThumb', imageKey: 'gwRunImage', footerKey: 'gwRunFooter', orderKey: 'gwRunOrder', fields: RUN_FIELDS };
-
-const runningEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ...RUN_KEYS, defColor: config.colors.main });
-const endedEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ...RUN_KEYS, titleKey: 'gwEndTitle', descKey: 'gwEndDesc', colorKey: 'gwEndColor', defColor: config.colors.warning,
-  desc: g.winners.length ? undefined : baseMsg(config, 'gwNoEntries') });
-const cancelledEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ...RUN_KEYS, titleKey: 'gwCancelTitle', descKey: 'gwCancelDesc', colorKey: 'gwCancelColor', defColor: config.colors.danger || config.colors.warning });
-// Sonuç / tekrar çek mesajı: altta her kazananın şartları yapıp yapmadığı yazar
-const resultEmbed = (config, g, ids) => templEmbed(config, g, tplVars(config, g, { ids }), {
-  titleKey: 'gwResTitle', descKey: 'gwResBody', colorKey: 'gwResColor', authorKey: 'gwResAuthor', thumbKey: 'gwResThumb', imageKey: 'gwResImage', footerKey: 'gwResFooter', orderKey: 'gwResOrder', fields: RES_FIELDS, defColor: config.colors.success });
-
-const joinRow = (config, disabled = false, g = null) => {
-  const btns = [gwBtn(config, 'join', 'gw-join', disabled)];
-  if (g && hasReq(g)) btns.push(gwBtn(config, 'status', 'gw-status', disabled));
-  if (g) btns.push(gwBtn(config, 'info', `gw-info:${g.id || ''}`), gwBtn(config, 'people', `gw-people:${g.id || ''}:0:all:join`));
-  return [new ActionRowBuilder().addComponents(...btns.filter(Boolean))];
-};
-const resultRow = (config, id) => [new ActionRowBuilder().addComponents(...[gwBtn(config, 'claim', `gw-claim:${id}`), gwBtn(config, 'reroll', `gw-reroll:${id}`), gwBtn(config, 'info', `gw-info:${id}`)].filter(Boolean))];
+function condLines(config, c) {
+  if (!hasConds(c)) return [];
+  const m = (k, v) => baseMsg(config, k, v);
+  return [c.tag && m('gwCondTag', { tag: c.tag }), c.status && m('gwCondStatus', { status: c.status }), c.roleId && m('gwCondRole', { role: `<@&${c.roleId}>` }),
+    c.voiceMinutes && m('gwCondVoice', { n: c.voiceMinutes }), c.messages && m('gwCondMsg', { n: c.messages }), c.invites && m('gwCondInvite', { n: c.invites })].filter(Boolean);
+}
+const joinRow = (config, disabled = false) => [new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId('gw-join').setLabel(baseMsg(config, 'gwJoinBtn').slice(0, 80)).setEmoji('🎉').setStyle(ButtonStyle.Primary).setDisabled(disabled),
+)];
+const resultRow = (config, id) => [new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(`gw-claim:${id}`).setLabel(baseMsg(config, 'gwClaimBtn').slice(0, 80)).setEmoji('🎁').setStyle(ButtonStyle.Success),
+  new ButtonBuilder().setCustomId(`gw-reroll:${id}`).setLabel(baseMsg(config, 'gwRerollBtn').slice(0, 80)).setEmoji('🔔').setStyle(ButtonStyle.Secondary),
+)];
 
 async function fetchChannel(client, id) { return client.channels.cache.get(id) || (await client.channels.fetch(id).catch(() => null)); }
 async function tagOf(client, id) { return (await client.users.fetch(id).catch(() => null))?.username || id; }
 
-async function start({ client, config, channel, hostId, ms, winners, prize, roleId, requirements }) {
+// ---- Şart sayaçları (mesaj / ses / davet) ----
+let saveTimer = null;
+const touch = () => { if (!saveTimer) saveTimer = setTimeout(() => { saveTimer = null; save(); }, 20000); }; // sık sayaç yazımını 20 sn'de bire indir
+function countMessage(message) {
+  if (!message.guild) return;
+  for (const g of Object.values(data().items)) {
+    if (g.status !== 'running' || !g.conds?.messages || g.guildId !== message.guild.id || message.createdTimestamp < g.createdAt) continue;
+    g.msgCounts[message.author.id] = (g.msgCounts[message.author.id] || 0) + 1; touch();
+  }
+}
+const voiceSessions = new Map(); // kullanıcı -> sesteyken başlangıç zamanı
+function addVoice(userId, guildId, from, to) {
+  for (const g of Object.values(data().items)) {
+    if (g.status !== 'running' || !g.conds?.voiceMinutes || g.guildId !== guildId) continue;
+    const ms = to - Math.max(from, g.createdAt);
+    if (ms > 0) { g.voiceMs[userId] = (g.voiceMs[userId] || 0) + ms; touch(); }
+  }
+}
+function voiceUpdate(oldS, newS) {
+  const uid = newS.id || oldS.id, guildId = newS.guild?.id || oldS.guild?.id;
+  if (!uid || newS.member?.user?.bot) return;
+  if (oldS.channelId === newS.channelId) return;
+  const s = voiceSessions.get(uid);
+  if (s) { addVoice(uid, guildId, s.since, Date.now()); voiceSessions.delete(uid); }
+  if (newS.channelId) voiceSessions.set(uid, { since: Date.now(), guildId });
+}
+function flushVoice() {
+  const now = Date.now();
+  for (const [uid, s] of voiceSessions) { addVoice(uid, s.guildId, s.since, now); s.since = now; }
+}
+function seedVoice(client) { // bot açılınca zaten seste olanları say
+  for (const guild of client.guilds.cache.values()) for (const vs of guild.voiceStates.cache.values()) if (vs.channelId && !vs.member?.user?.bot) voiceSessions.set(vs.id, { since: Date.now(), guildId: guild.id });
+}
+async function inviteTotals(guild) {
+  const list = await guild.invites.fetch().catch(() => null);
+  if (!list) return null;
+  const out = {};
+  for (const inv of list.values()) if (inv.inviter) out[inv.inviter.id] = (out[inv.inviter.id] || 0) + (inv.uses || 0);
+  return out;
+}
+
+// Kazananın şartları sağlayıp sağlamadığı -> { ok, fails: [yazı] }
+async function evaluate({ client, config, g, userId, cache }) {
+  const c = g.conds;
+  if (!hasConds(c)) return { ok: true, fails: [] };
+  const m = (k, v) => baseMsg(config, k, v);
+  const guild = client.guilds?.cache?.get(g.guildId);
+  const member = guild ? await (guild.members.cache.get(userId) ? guild.members.cache.get(userId) : guild.members.fetch(userId).catch(() => null)) : null;
+  if (!member) return { ok: false, fails: [m('gwFailLeft')] };
+  const fails = [];
+  if (c.tag) {
+    const names = [member.user?.username, member.user?.globalName, member.displayName, member.user?.primaryGuild?.tag].filter(Boolean).join(' ').toLowerCase();
+    if (!names.includes(c.tag.toLowerCase())) fails.push(m('gwFailTag', { tag: c.tag }));
+  }
+  if (c.status) {
+    const act = member.presence?.activities?.find(a => a.type === 4);
+    if (!member.presence) fails.push(m('gwFailPresence'));
+    else if (!String(act?.state || '').toLowerCase().includes(c.status.toLowerCase())) fails.push(m('gwFailStatus', { status: c.status }));
+  }
+  if (c.roleId && !member.roles?.cache?.has(c.roleId)) fails.push(m('gwFailRole'));
+  if (c.voiceMinutes) { const have = Math.floor((g.voiceMs[userId] || 0) / 60000); if (have < c.voiceMinutes) fails.push(m('gwFailVoice', { have, need: c.voiceMinutes })); }
+  if (c.messages) { const have = g.msgCounts[userId] || 0; if (have < c.messages) fails.push(m('gwFailMsg', { have, need: c.messages })); }
+  if (c.invites) {
+    cache.invites ||= { v: await inviteTotals(guild) };
+    if (!cache.invites.v || !g.inviteBase) fails.push(m('gwFailInviteRead'));
+    else { const have = Math.max((cache.invites.v[userId] || 0) - (g.inviteBase[userId] || 0), 0); if (have < c.invites) fails.push(m('gwFailInvite', { have, need: c.invites })); }
+  }
+  return { ok: !fails.length, fails };
+}
+
+// ---- Bildirim rolü (katılmayanları etiketlemek için) ----
+const assigning = new Set();
+async function assignAll(client, g) {
+  const guild = client.guilds?.cache?.get(g.guildId);
+  if (!guild || !g.pingRoleId || assigning.has(g.id)) return;
+  assigning.add(g.id);
+  try {
+    const members = await guild.members.fetch();
+    for (const mem of members.values()) {
+      if (g.status !== 'running' || !g.pingRoleId) break;
+      if (mem.user.bot || g.entries.includes(mem.id) || mem.roles.cache.has(g.pingRoleId)) continue; // katılanlara verilmez
+      await mem.roles.add(g.pingRoleId, 'Çekiliş bildirim rolü').catch(() => null);
+    }
+    if (g.pingRoleId) { g.pingDone = true; save(); }
+  } catch (err) { console.error('[ÇEKİLİŞ] bildirim rolü dağıtılamadı:', err.message); }
+  finally { assigning.delete(g.id); }
+}
+async function dropPingRole(client, g) {
+  const id = g.pingRoleId; if (!id) return;
+  g.pingRoleId = ''; save();
+  const guild = client.guilds?.cache?.get(g.guildId);
+  await guild?.roles?.delete?.(id, 'Çekiliş bitti').catch(() => null);
+}
+// Rolü etiketleyerek katılmayanlara haber ver
+async function ping({ client, config, id }) {
+  const g = get(id);
+  if (!g || g.status !== 'running') return { error: baseMsg(config, 'gwNotRunning') };
+  if (!g.pingRoleId) return { error: baseMsg(config, 'gwNoPingRole') };
+  const ch = await fetchChannel(client, g.channelId);
+  if (!ch?.send) return { error: 'Kanal bulunamadı.' };
+  await ch.send({ content: baseMsg(config, 'gwPingText', { role: `<@&${g.pingRoleId}>`, prize: g.prize, url: g.url || '', ends: `<t:${unix(g.endsAt)}:R>` }), allowedMentions: { roles: [g.pingRoleId] } });
+  return { giveaway: g };
+}
+// Yeni gelen üye katılmadıysa bildirim rolünü alsın
+async function memberJoined(member) {
+  for (const g of running()) {
+    if (g.guildId === member.guild.id && g.pingRoleId && !member.user.bot && !g.entries.includes(member.id)) await member.roles.add(g.pingRoleId, 'Çekiliş bildirim rolü').catch(() => null);
+  }
+}
+
+async function start({ client, config, channel, hostId, ms, winners, prize, roleId, conds, extra }) {
+  const x = normExtra(extra);
   if (!config.giveaways.enabled) return { error: baseMsg(config, 'gwDisabled') };
   if (ms < MIN_MS || ms > MAX_MS) return { error: baseMsg(config, 'gwBadDuration') };
   if (!channel?.send) return { error: 'Kanal bulunamadı.' };
-  const req = cleanReq(requirements);
-  if (req.statusText && process.env.USE_PRESENCE !== 'true') return { error: baseMsg(config, 'gwNeedPresence') };
-  if (req.invites) {
-    if (process.env.GUILD_MEMBERS_INTENT !== 'true') return { error: baseMsg(config, 'gwNeedMembers') };
-    if (!channel.guild?.members?.me?.permissions?.has(PermissionFlagsBits.ManageGuild)) return { error: baseMsg(config, 'gwNeedManageGuild') };
-    await cacheInvites(channel.guild); // davet sayımı için başlangıç anındaki kullanım sayıları
+  const g = { id: '', channelId: channel.id, guildId: channel.guild?.id || '', prize, winnersCount: winners, hostId, hostTag: await tagOf(client, hostId), conds: normConds({ ...conds, roleId: conds?.roleId || roleId }), description: x.description, thumbnailUrl: x.thumbnailUrl, imageUrl: x.imageUrl, pingName: x.pingName, pingRoleId: '', msgCounts: {}, voiceMs: {}, verdict: {}, endsAt: Date.now() + ms, createdAt: Date.now(), status: 'running', entries: [], winners: [], winnerTags: {}, wonAt: {}, claims: {} };
+  if (g.conds.invites) { g.inviteBase = await inviteTotals(channel.guild); if (!g.inviteBase) return { error: 'Davet şartı için botun "Sunucuyu Yönet" izni olmalı (davetleri okuyamıyorum).' }; }
+  if (x.pingName) { // katılmayanları etiketlemek için herkese verilen, katılana alınan rol
+    if (process.env.MEMBERS_INTENT !== 'true') return { error: baseMsg(config, 'gwPingNeedIntent') };
+    const role = await channel.guild.roles.create({ name: x.pingName, mentionable: true, permissions: [], reason: `Çekiliş bildirim rolü: ${prize}` }).catch(err => ({ err }));
+    if (!role || role.err) return { error: baseMsg(config, 'gwPingRoleFail', { error: role?.err?.message || '?' }) };
+    g.pingRoleId = role.id;
+    if (x.remindMinutes > 0) g.remindAt = Math.max(g.endsAt - x.remindMinutes * 60000, Date.now() + 30000);
   }
-  const hostUser = await client.users.fetch(hostId).catch(() => null);
-  if (!hostUser) return { error: baseMsg(config, 'gwBadHost') };
-  const g = { id: '', channelId: channel.id, guildId: channel.guild?.id || '', prize, winnersCount: winners, hostId: hostUser.id, hostTag: hostUser.username, roleId: roleId || '', endsAt: Date.now() + ms, createdAt: Date.now(), status: 'running', entries: [], winners: [], winnerTags: {}, wonAt: {}, claims: {}, requirements: req, progress: {}, checks: {}, replaced: {} };
-  const sent = await channel.send({ embeds: [runningEmbed(config, g)], components: joinRow(config, false, g) }).catch(err => ({ err }));
-  if (!sent || sent.err) return { error: `Çekiliş mesajı gönderilemedi: ${sent?.err?.message || 'bilinmeyen hata'}` };
+  const sent = await channel.send({ embeds: [runningEmbed(config, g)], components: joinRow(config) }).catch(err => ({ err }));
+  if (!sent || sent.err) { await dropPingRole(client, g); return { error: `Çekiliş mesajı gönderilemedi: ${sent?.err?.message || 'bilinmeyen hata'}` }; }
   g.id = sent.id;
   data().items[g.id] = g; save();
-  await sent.edit({ embeds: [runningEmbed(config, g)], components: joinRow(config, false, g) }).catch(() => null); // ID'yi alt yazıya ve butonlara işle
+  await sent.edit({ embeds: [runningEmbed(config, g)] }).catch(() => null); // ID'yi alt yazıya işle
   g.url = sent.url; save();
+  if (g.pingRoleId) assignAll(client, g).catch(() => null); // arka planda herkese ver
   return { giveaway: g, url: sent.url };
 }
 
 // Katıl butonu: bas = katıl, tekrar bas = ayrıl
 const editTimers = new Map();
 async function handleJoin(interaction, config) {
-  const mu = (k, v) => baseMsg(config, k, { user: `<@${interaction.user.id}>`, ...v });
   const g = get(interaction.message.id);
   if (!g || g.status !== 'running') return replyPrivate(interaction, baseMsg(config, 'gwNotRunning'));
-  if (g.roleId && !interaction.member?.roles?.cache?.has(g.roleId)) return replyPrivate(interaction, mu('gwNeedRole', { role: `<@&${g.roleId}>` }));
   const i = g.entries.indexOf(interaction.user.id);
   if (i >= 0) g.entries.splice(i, 1); else g.entries.push(interaction.user.id);
   save();
-  const note = replyPrivate(interaction, mu(i >= 0 ? 'gwLeft' : 'gwJoined'));
+  const note = replyPrivate(interaction, baseMsg(config, i >= 0 ? 'gwLeft' : 'gwJoined'));
+  if (g.pingRoleId && interaction.member?.roles) await (i >= 0 ? interaction.member.roles.add(g.pingRoleId) : interaction.member.roles.remove(g.pingRoleId)).catch(() => null); // katıldıysa rol alınır, ayrıldıysa geri verilir
   clearTimeout(editTimers.get(g.id)); // çok katılım olunca mesajı her seferinde değil, 3 sn sonra bir kez güncelle
   editTimers.set(g.id, setTimeout(() => { editTimers.delete(g.id); interaction.message.edit({ embeds: [runningEmbed(config, g)] }).catch(() => null); }, 3000));
   return note;
 }
 
-// ---------- Buton ayarları (emoji / renk / gösterme Panel > Çekiliş > Butonlar'dan) ----------
-const STYLES = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger };
-const BTN = { // id: [yazı anahtarı, emoji anahtarı, renk anahtarı, gösterme anahtarı, yedek yazı]
-  join: ['gwJoinBtn', 'gwEmojiJoin', 'gwColorJoin', null, 'Katıl'], status: ['gwStatusBtn', 'gwEmojiStatus', 'gwColorStatus', 'gwShowStatus', 'Şartlarım'],
-  info: ['gwInfoBtn', 'gwEmojiInfo', 'gwColorInfo', 'gwShowInfo', 'Detaylar'], people: ['gwPeopleBtn', 'gwEmojiPeople', 'gwColorPeople', 'gwShowPeople', 'Katılımcılar'],
-  claim: ['gwClaimBtn', 'gwEmojiClaim', 'gwColorClaim', null, 'Ödülünü Al'], reroll: ['gwRerollBtn', 'gwEmojiReroll', 'gwColorReroll', null, 'Tekrar Çek'],
-  refresh: ['gwRefreshBtn', 'gwEmojiRefresh', 'gwColorRefresh', null, 'Yenile'],
-};
-const isOff = v => /^(hay[ıi]r|no|false|0|kapal[ıi]|off)$/i.test(String(v || '').trim());
-function gwBtn(config, id, customId, disabled = false) {
-  const d = BTN[id];
-  if (d[3] && isOff(baseMsg(config, d[3]))) return null;
-  const label = baseMsg(config, d[0]).trim().slice(0, 80), emoji = okEmoji(baseMsg(config, d[1]));
-  const b = new ButtonBuilder().setCustomId(customId).setStyle(STYLES[baseMsg(config, d[2]).trim().toLowerCase()] || ButtonStyle.Secondary).setDisabled(disabled);
-  if (label) b.setLabel(label);
-  if (emoji) b.setEmoji(emoji);
-  if (!label && !emoji) b.setLabel(d[4]);
-  return b;
-}
-function navBtn(config, key, customId, disabled) {
-  const b = new ButtonBuilder().setCustomId(customId).setStyle(STYLES[baseMsg(config, 'gwColorNav').trim().toLowerCase()] || ButtonStyle.Secondary).setDisabled(disabled);
-  const e = okEmoji(baseMsg(config, `gwEmoji${key}`));
-  return e ? b.setEmoji(e) : b.setLabel({ First: '«', Prev: '‹', Next: '›', Last: '»' }[key]);
-}
-function jumpBtn(config, url) {
-  const label = baseMsg(config, 'gwJumpBtn').trim().slice(0, 80), emoji = okEmoji(baseMsg(config, 'gwEmojiJump'));
-  const b = new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(url);
-  if (label) b.setLabel(label);
-  if (emoji) b.setEmoji(emoji);
-  if (!label && !emoji) b.setLabel('Çekiliş mesajı');
-  return b;
-}
-
-// ---------- Görsel yardımcılar: ilerleme çubuğu, sayısal şartlar ----------
-const bar = (cur, need, len = 10) => { const r = need > 0 ? Math.max(0, Math.min(1, cur / need)) : 0; const f = Math.round(r * len); return '▰'.repeat(f) + '▱'.repeat(len - f); };
-function numericReqs(g) {
-  const r = g.requirements || {}; const out = [];
-  if (r.messages) out.push({ key: 'messages', need: r.messages, icon: '✉️', unit: '' });
-  if (r.voiceMinutes) out.push({ key: 'voice', need: r.voiceMinutes, icon: '🔊', unit: ' dk' });
-  if (r.invites) out.push({ key: 'invites', need: r.invites, icon: '📨', unit: '' });
-  return out;
-}
-const curOf = (g, uid, key) => (key === 'messages' ? (g.progress?.[uid]?.messages || 0) : key === 'voice' ? Math.floor(voiceMsOf(g, uid) / 60000) : (g.progress?.[uid]?.invitedIds?.length || 0));
-const meets = (g, uid) => numericReqs(g).every(x => curOf(g, uid, x.key) >= x.need);
-const scoreOf = (g, uid) => curOf(g, uid, 'messages') + curOf(g, uid, 'voice') + curOf(g, uid, 'invites') * 10;
-const progText = (g, uid) => numericReqs(g).map(x => `${x.icon} ${curOf(g, uid, x.key)}/${x.need}${x.unit}`).join(' · ');
-const reqLine = x => `${x.ok ? '✅' : '❌'} ${x.label}${x.need ? `\n　${bar(x.cur, x.need)} **${x.cur}/${x.need}**` : ''}`;
-
-// ---------- Ayrıntı (Detaylar) butonu ----------
-const INFO_FIELDS = {
-  ...BASE_FIELDS,
-  state: ['gwFieldState', 'gwValState', true], started: ['gwFieldStarted', 'gwValStarted', true], you: ['gwFieldYou', 'gwValYou', true],
-  myreqs: ['gwFieldMyReqs', 'gwValMyReqs', false], claim: ['gwFieldClaim', 'gwValClaim', true], meeting: ['gwFieldMeeting', 'gwValMeeting', true], top: ['gwFieldTop', 'gwValTop', false],
-  x1: ['gwInfoX1Name', 'gwInfoX1Val', false], x2: ['gwInfoX2Name', 'gwInfoX2Val', false],
-};
-const infoWait = new Map();
-const peopleRow = (config, g) => [gwBtn(config, 'refresh', `gw-info:${g.id}:r`), gwBtn(config, 'people', `gw-people:${g.id}:0:all:join`)].filter(Boolean);
-async function handleInfo(interaction, config, rest) {
-  const [gidPart, flag] = String(rest || '').split(':');
-  const g = get(gidPart || interaction.message.id) || get(interaction.message.id);
-  const mu = (k, v) => baseMsg(config, k, { user: `<@${interaction.user.id}>`, ...v });
-  if (!g) return replyPrivate(interaction, mu('gwNotRunning'));
-  const uid = interaction.user.id;
-  if (Date.now() - (infoWait.get(uid) || 0) < 3000) return replyPrivate(interaction, mu('gwStatusWait'));
-  infoWait.set(uid, Date.now());
-  if (infoWait.size > 2000) infoWait.clear();
-  if (flag === 'r') await interaction.deferUpdate().catch(() => null); else await interaction.deferReply({ ephemeral: true }).catch(() => null);
-
-  ensure(g);
-  const check = g.checks[uid];
-  let you = g.entries.includes(uid) ? baseMsg(config, 'gwYouIn') : baseMsg(config, 'gwYouOut');
-  if (g.status === 'ended' && g.winners.includes(uid)) you = check?.ok === false ? baseMsg(config, 'gwYouDisq') : baseMsg(config, 'gwYouWon');
-  let myreq = '';
-  if (hasReq(g)) {
-    const res = await evaluate({ client: interaction.client, config, g, userId: uid });
-    myreq = res.results.map(reqLine).join('\n');
-  }
-  // zaman çubuğu + sayısal şartları tamamlayanlar + en aktifler
-  const now = Date.now(), total = Math.max(1, g.endsAt - g.createdAt);
-  const percent = g.status === 'running' ? Math.min(100, Math.max(0, Math.round((now - g.createdAt) / total * 100))) : 100;
-  const tv = { timeBar: bar(percent, 100, 12), percent: String(percent), ends: `<t:${unix(g.endsAt)}:R>`, endsfull: `<t:${unix(g.endsAt)}:f>`, endedfull: `<t:${unix(g.endedAt || g.endsAt)}:F>` };
-  const progressLine = baseMsg(config, g.status === 'running' ? 'gwProgRunning' : g.status === 'ended' ? 'gwProgEnded' : 'gwProgCancelled', tv);
-  const nums = numericReqs(g);
-  const okCount = nums.length ? g.entries.filter(id => meets(g, id)).length : 0;
-  const meeting = nums.length && g.entries.length ? `${okCount} / ${g.entries.length} (%${Math.round(okCount / g.entries.length * 100)})` : '';
-  const medals = ['🥇', '🥈', '🥉'];
-  const topList = nums.length ? [...g.entries].map(id => ({ id, s: scoreOf(g, id) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 3) : [];
-  const top = topList.map((x, i) => `${medals[i]} <@${x.id}> · ${progText(g, x.id)}`).join('\n');
-  const guild = interaction.guild;
-  const vars = tplVars(config, g, {
-    state: baseMsg(config, g.status === 'running' ? 'gwStateRunning' : g.status === 'ended' ? 'gwStateEnded' : 'gwStateCancelled'),
-    you, myrequirements: myreq, claimhours: String(config.giveaways.claimHours || '∞'), hostname: g.hostTag || '',
-    servername: guild?.name || '', servericon: guild?.iconURL?.({ size: 256 }) || '', progressline: progressLine, timebar: tv.timeBar, percent: tv.percent,
-    meeting, meetingcount: String(okCount), top,
-  });
-  const embed = templEmbed(config, g, vars, { titleKey: 'gwInfoTitle', descKey: 'gwInfoDesc', colorKey: 'gwInfoColor', authorKey: 'gwInfoAuthor', thumbKey: 'gwInfoThumb', imageKey: 'gwInfoImage', footerKey: 'gwInfoFooter', orderKey: 'gwInfoOrder', fields: INFO_FIELDS, defColor: config.colors.main });
-  const row = new ActionRowBuilder().addComponents(...peopleRow(config, g), ...(g.url ? [jumpBtn(config, g.url)] : []));
-  return interaction.editReply({ embeds: [embed], components: [row], content: '', allowedMentions: { parse: [] } });
-}
-
-// ---------- Katılımcı listesi: filtre, sıralama, sayfalar ----------
-const PEOPLE_PER_PAGE = 10;
-const FILTERS = ['all', 'ok', 'todo', 'win'], SORTS = ['join', 'active'];
-const FILTER_KEY = { all: 'gwFilterAll', ok: 'gwFilterOk', todo: 'gwFilterTodo', win: 'gwFilterWin' }, SORT_KEY = { join: 'gwSortJoin', active: 'gwSortActive' };
-function peoplePayload(interaction, config, g, { page = 0, filter = 'all', sort = 'join' }) {
-  const nums = numericReqs(g);
-  const filters = FILTERS.filter(f => (f === 'ok' || f === 'todo' ? nums.length > 0 : f === 'win' ? g.status === 'ended' : true));
-  if (!filters.includes(filter)) filter = 'all';
-  if (!SORTS.includes(sort)) sort = 'join';
-  let rows = g.entries.map((id, i) => ({ id, i, ok: meets(g, id), win: g.winners.includes(id), score: scoreOf(g, id) }));
-  if (filter === 'ok') rows = rows.filter(r => r.ok); else if (filter === 'todo') rows = rows.filter(r => !r.ok); else if (filter === 'win') rows = rows.filter(r => r.win);
-  if (sort === 'active') rows.sort((a, b) => b.score - a.score || a.i - b.i);
-  const pages = Math.max(1, Math.ceil(rows.length / PEOPLE_PER_PAGE));
-  page = Math.min(Math.max(page, 0), pages - 1);
-  const slice = rows.slice(page * PEOPLE_PER_PAGE, (page + 1) * PEOPLE_PER_PAGE);
-  const okCount = nums.length ? g.entries.filter(id => meets(g, id)).length : 0;
-  const mPct = g.entries.length ? Math.round(okCount / g.entries.length * 100) : 0;
-  const meetingLine = nums.length ? baseMsg(config, 'gwPeopleMeeting', { meetingcount: String(okCount), meetingbar: bar(okCount, g.entries.length || 1, 10), meetingpercent: String(mPct) }) : '';
-  const base = tplVars(config, g);
-  const head = baseMsg(config, 'gwPeopleHead', { ...base, meetingline: meetingLine, filter: baseMsg(config, FILTER_KEY[filter]), sort: baseMsg(config, SORT_KEY[sort]) }).replace(/\n{3,}/g, '\n\n').trim();
-  const lines = slice.map((r, k) => {
-    const mark = r.win ? baseMsg(config, 'gwMarkWinner') : nums.length ? baseMsg(config, r.ok ? 'gwMarkOk' : 'gwMarkTodo') : '';
-    return baseMsg(config, 'gwPeopleLine', { n: String(page * PEOPLE_PER_PAGE + k + 1), user: `<@${r.id}>`, mark, progress: nums.length ? progText(g, r.id) : '' }).split('\n').map(x => x.replace(/\s+$/u, '').replace(/^　$/u, '')).filter((x, idx, a) => x || idx === 0).join('\n').trim();
-  });
-  const empty = baseMsg(config, 'gwPeopleEmpty');
-  const e = new EmbedBuilder().setColor(config.colors.main).setTitle(baseMsg(config, 'gwPeopleTitle', base).slice(0, 256))
-    .setDescription(`${head}\n\n${lines.length ? lines.join('\n') : empty}`.slice(0, 4000))
-    .setFooter({ text: `${baseMsg(config, 'gwPeopleFooter', { page: String(page + 1), pages: String(pages) })}${nums.length ? `\n${baseMsg(config, 'gwPeopleNote')}` : ''}`.slice(0, 2048) });
-  const icon = interaction.guild?.iconURL?.({ size: 128 }); if (icon) e.setThumbnail(icon);
-  const st = `${filter}:${sort}`;
-  const navRow = new ActionRowBuilder().addComponents(
-    navBtn(config, 'First', `gw-people:${g.id}:0:${st}:n1`, page <= 0), navBtn(config, 'Prev', `gw-people:${g.id}:${page - 1}:${st}:n2`, page <= 0),
-    new ButtonBuilder().setCustomId(`gw-pg:${g.id}`).setLabel(`${page + 1} / ${pages}`).setStyle(ButtonStyle.Secondary).setDisabled(true),
-    navBtn(config, 'Next', `gw-people:${g.id}:${page + 1}:${st}:n3`, page >= pages - 1), navBtn(config, 'Last', `gw-people:${g.id}:${pages - 1}:${st}:n4`, page >= pages - 1),
-  );
-  const fSel = new StringSelectMenuBuilder().setCustomId(`gw-pf:${g.id}:${sort}`).setPlaceholder(baseMsg(config, 'gwFilterPh').slice(0, 100))
-    .addOptions(filters.map(f => ({ label: baseMsg(config, FILTER_KEY[f]).slice(0, 100), value: f, default: f === filter })));
-  const sSel = new StringSelectMenuBuilder().setCustomId(`gw-ps:${g.id}:${filter}`).setPlaceholder(baseMsg(config, 'gwSortPh').slice(0, 100))
-    .addOptions(SORTS.map(s => ({ label: baseMsg(config, SORT_KEY[s]).slice(0, 100), value: s, default: s === sort })));
-  const last = [gwBtn(config, 'info', `gw-info:${g.id}`), gwBtn(config, 'refresh', `gw-people:${g.id}:${page}:${st}:n5`)].filter(Boolean);
-  const components = [navRow, new ActionRowBuilder().addComponents(fSel), new ActionRowBuilder().addComponents(sSel), ...(last.length ? [new ActionRowBuilder().addComponents(...last)] : [])];
-  return { embeds: [e], components, content: '', allowedMentions: { parse: [] } };
-}
-async function handlePeople(interaction, config, rest) {
-  const [gidPart, pageStr, filter = 'all', sort = 'join', nav] = String(rest || '').split(':');
-  const g = get(gidPart || interaction.message.id) || get(interaction.message.id);
-  if (!g) return replyPrivate(interaction, baseMsg(config, 'gwNotRunning', { user: `<@${interaction.user.id}>` }));
-  if (String(nav || '').startsWith('n')) await interaction.deferUpdate().catch(() => null); else await interaction.deferReply({ ephemeral: true }).catch(() => null);
-  return interaction.editReply(peoplePayload(interaction, config, g, { page: parseInt(pageStr, 10) || 0, filter, sort }));
-}
-// Filtre / sıralama menüleri
-async function handlePeopleSelect(interaction, config) {
-  const [kind, gid, other] = interaction.customId.split(':');
-  const g = get(gid);
-  if (!g) return replyPrivate(interaction, baseMsg(config, 'gwNotRunning', { user: `<@${interaction.user.id}>` }));
-  const v = interaction.values?.[0];
-  const st = kind === 'gw-pf' ? { filter: v, sort: other } : { filter: other, sort: v };
-  return interaction.update(peoplePayload(interaction, config, g, { page: 0, ...st }));
-}
-
-// Panel / komut: çekilişin düzenleyenini ID ile değiştirir, Discord mesajlarını yeniler
-async function refreshMain({ client, config, g }) {
-  const ch = await fetchChannel(client, g.channelId);
-  const msg = await ch?.messages?.fetch?.(g.id).catch(() => null);
-  if (!msg) return;
-  const embed = g.status === 'running' ? runningEmbed(config, g) : g.status === 'ended' ? endedEmbed(config, g) : cancelledEmbed(config, g);
-  await msg.edit({ embeds: [embed] }).catch(() => null);
-}
-async function setHost({ client, config, id, hostId }) {
-  const g = get(id);
-  if (!g) return { error: baseMsg(config, 'gwNotRunning') };
-  const u = await client.users.fetch(String(hostId || '').replace(/\D/g, '')).catch(() => null);
-  if (!u) return { error: baseMsg(config, 'gwBadHost') };
-  g.hostId = u.id; g.hostTag = u.username; save();
-  await refreshMain({ client, config, g });
-  await refreshResults({ client, config, g });
-  return { giveaway: g };
-}
-
-// "Şartlarım": kişi şartları ne kadar yaptığını gizli olarak görür (5 sn bekleme)
-const statusWait = new Map();
-async function handleStatus(interaction, config) {
-  const g = get(interaction.message.id);
-  if (!g || g.status !== 'running') return replyPrivate(interaction, baseMsg(config, 'gwNotRunning'));
-  if (!hasReq(g)) return replyPrivate(interaction, baseMsg(config, 'gwStatusNone', { user: `<@${interaction.user.id}>` }));
-  const uid = interaction.user.id;
-  if (Date.now() - (statusWait.get(uid) || 0) < 5000) return replyPrivate(interaction, baseMsg(config, 'gwStatusWait', { user: `<@${interaction.user.id}>` }));
-  statusWait.set(uid, Date.now());
-  if (statusWait.size > 2000) statusWait.clear();
-  await interaction.deferReply({ ephemeral: true }).catch(() => null);
-  const res = await evaluate({ client: interaction.client, config, g, userId: uid });
-  const lines = res.results.map(reqLine);
-  const e = new EmbedBuilder().setColor(res.ok ? config.colors.success : config.colors.warning).setTitle(baseMsg(config, 'gwStatusTitle').slice(0, 256))
-    .setDescription(lines.join('\n').slice(0, 4000)).setFooter({ text: `ID: ${g.id} • ${config.brandName}` });
-  return interaction.editReply({ embeds: [e], components: [], content: '', allowedMentions: { parse: [] } });
-}
-
 async function postResult({ client, config, g, ids, header }) {
   const ch = await fetchChannel(client, g.channelId);
   if (!ch?.send) return null;
-  const embed = resultEmbed(config, g, ids);
+  const m = (k, v) => baseMsg(config, k, v);
+  const mark = id => { const v = g.verdict?.[id]; return !v || v.ok ? `• <@${id}> ${hasConds(g.conds) ? m('gwWinOk') : ''}`.trim() : `• <@${id}> ${m('gwWinNo')} ${m('gwLoseNote', { reasons: v.fails.join(', ') })}`; };
+  const anyOk = ids.some(id => !g.verdict?.[id] || g.verdict[id].ok);
+  const body = [`${m('gwResultPrize')} \`${g.prize}\``, m('gwResultWinners'), ids.map(mark).join('\n'), '', anyOk ? m('gwResultText', { claimbtn: m('gwClaimBtn'), prize: g.prize }) : m('gwNoValid')].join('\n');
+  const embed = new EmbedBuilder().setColor(config.colors.success).setTitle(m('gwResultTitle').slice(0, 256)).setDescription(body.slice(0, 4000))
+    .setFooter({ text: `ID: ${g.id} • ${config.brandName} • ${m('gwResultFooter')}` });
   const content = `${header ? `${header}\n` : ''}${ids.map(id => `<@${id}>`).join(' ')}`.slice(0, 2000);
   const sent = await ch.send({ content, embeds: [embed], components: resultRow(config, g.id), allowedMentions: { users: ids } }).catch(() => null);
-  if (sent) { g.resultMessageId = sent.id; g.resultUrl = sent.url; (g.results ||= []).push({ id: sent.id, ids: [...ids] }); }
+  if (sent) { g.resultMessageId = sent.id; g.resultUrl = sent.url; }
   return sent;
-}
-
-// Sonuç mesajlarındaki şart durumu satırlarını günceller (örn. panelden kazanan düşürülünce)
-async function refreshResults({ client, config, g }) {
-  const ch = await fetchChannel(client, g.channelId);
-  for (const r of g.results || []) {
-    const msg = await ch?.messages?.fetch?.(r.id).catch(() => null);
-    if (msg) await msg.edit({ embeds: [resultEmbed(config, g, r.ids)] }).catch(() => null);
-  }
 }
 
 async function finish({ client, config, id }) {
   const g = get(id);
   if (!g || g.status !== 'running') return { error: baseMsg(config, 'gwNotRunning') };
-  ensure(g);
   g.status = 'ended'; g.endedAt = Date.now();
-  flushVoice(g);
+  await dropPingRole(client, g);
   g.winners = pick(g.entries, g.winnersCount);
-  for (const w of g.winners) { g.wonAt[w] = Date.now(); g.winnerTags[w] = await tagOf(client, w); await checkAndStore({ client, config, g, userId: w }); }
+  for (const w of g.winners) { g.wonAt[w] = Date.now(); g.winnerTags[w] = await tagOf(client, w); }
+  flushVoice();
+  const cache = {};
+  for (const w of g.winners) g.verdict[w] = await evaluate({ client, config, g, userId: w, cache });
   save();
   const ch = await fetchChannel(client, g.channelId);
   const orig = await ch?.messages?.fetch?.(g.id).catch(() => null);
   if (orig) {
-    const e = endedEmbed(config, g);
-    await orig.edit({ embeds: [e], components: joinRow(config, true, g) }).catch(() => null);
+    const e = EmbedBuilder.from(runningEmbed(config, g)).setColor(config.colors.warning).setTitle(`${baseMsg(config, 'gwEndedTitle')} · ${g.prize}`.slice(0, 256))
+      .setDescription(g.winners.length ? g.winners.map(id => (g.verdict[id]?.ok === false ? `• <@${id}> ${baseMsg(config, 'gwWinNo')}` : `• <@${id}> ${hasConds(g.conds) ? baseMsg(config, 'gwWinOk') : ''}`.trim())).join('\n') : baseMsg(config, 'gwNoEntries'));
+    await orig.edit({ embeds: [e], components: joinRow(config, true) }).catch(() => null);
   }
   if (!g.winners.length) { await ch?.send?.({ content: baseMsg(config, 'gwNoEntries'), allowedMentions: { parse: [] } }).catch(() => null); save(); return { giveaway: g }; }
   await postResult({ client, config, g, ids: g.winners });
@@ -615,20 +310,22 @@ async function finish({ client, config, id }) {
   return { giveaway: g };
 }
 
-// Tekrar çek: daha önce çekilmiş (kazanan sayılmış) herkes havuzdan çıkar. Adet yazılmazsa
-// şartı yapmadığı için düşen ve henüz yerine çekilmemiş kazanan sayısı kadar (en az 1) çekilir.
-// Önceki geçerli kazananlar kendi sonuç mesajındaki "Ödülünü Al" butonunu kullanmaya devam eder.
-async function reroll({ client, config, id, count }) {
+async function reroll({ client, config, id, count = 1 }) {
   const g = get(id);
   if (!g || g.status !== 'ended') return { error: baseMsg(config, 'gwNotRunning') };
-  ensure(g);
-  const pending = g.winners.filter(w => g.checks[w]?.ok === false && !g.replaced[w]);
-  const want = Number(count) > 0 ? Math.min(Number(count), 20) : Math.max(1, pending.length);
   const pool = g.entries.filter(u => !g.winners.includes(u));
   if (!pool.length) return { error: baseMsg(config, 'gwNoCandidates') };
-  const fresh = pick(pool, want);
-  for (const w of fresh) { g.winners.push(w); g.wonAt[w] = Date.now(); g.winnerTags[w] = await tagOf(client, w); await checkAndStore({ client, config, g, userId: w }); }
-  for (const w of pending.slice(0, fresh.length)) g.replaced[w] = true;
+  const want = Math.min(Math.max(Number(count) || 1, 1), 20);
+  flushVoice();
+  const cache = {}, fresh = [];
+  let checked = 0;
+  for (const u of pick(pool, pool.length)) { // şartı sağlayanlar seçilir; sağlamayanlar atlanır (en fazla 80 kişi denenir)
+    if (fresh.length >= want || ++checked > 80) break;
+    const v = await evaluate({ client, config, g, userId: u, cache });
+    if (v.ok) { fresh.push(u); g.verdict[u] = v; }
+  }
+  if (!fresh.length) return { error: baseMsg(config, 'gwNoCandidates') };
+  for (const w of fresh) { g.winners.push(w); g.wonAt[w] = Date.now(); g.winnerTags[w] = await tagOf(client, w); }
   save();
   await postResult({ client, config, g, ids: fresh, header: baseMsg(config, 'gwRerolled', { winners: String(fresh.length) }) });
   save();
@@ -639,11 +336,12 @@ async function cancel({ client, config, id }) {
   const g = get(id);
   if (!g || g.status !== 'running') return { error: baseMsg(config, 'gwNotRunning') };
   g.status = 'cancelled'; g.endedAt = Date.now(); save();
+  await dropPingRole(client, g);
   const ch = await fetchChannel(client, g.channelId);
   const orig = await ch?.messages?.fetch?.(g.id).catch(() => null);
   if (orig) {
-    const e = cancelledEmbed(config, g);
-    await orig.edit({ embeds: [e], components: joinRow(config, true, g) }).catch(() => null);
+    const e = EmbedBuilder.from(runningEmbed(config, g)).setColor(config.colors.danger || config.colors.warning).setTitle(`${baseMsg(config, 'gwCancelledTitle')} · ${g.prize}`.slice(0, 256));
+    await orig.edit({ embeds: [e], components: joinRow(config, true) }).catch(() => null);
   }
   return { giveaway: g };
 }
@@ -653,15 +351,14 @@ function remove(id) { const g = get(id); if (!g) return false; delete data().ite
 // "Ödülünü Al": sadece kazanan basabilir -> çekiliş kategorisinde ödül talebi (ticket) açılır
 async function handleClaim(interaction, config, id) {
   const g = get(id);
-  const mu = (k, v) => baseMsg(config, k, { user: `<@${interaction.user.id}>`, ...v });
-  if (!g || g.status !== 'ended') return replyPrivate(interaction, mu('gwNotRunning'));
-  if (!g.winners.includes(interaction.user.id)) return replyPrivate(interaction, mu('gwNotWinner'));
-  const chk = g.checks?.[interaction.user.id];
-  if (chk && chk.ok === false) return replyPrivate(interaction, mu('gwReqFailed', { missing: chk.failed.map(x => `• ${x}`).join('\n') }));
+  if (!g || g.status !== 'ended') return replyPrivate(interaction, baseMsg(config, 'gwNotRunning'));
+  if (!g.winners.includes(interaction.user.id)) return replyPrivate(interaction, baseMsg(config, 'gwNotWinner'));
+  const verdict = g.verdict?.[interaction.user.id];
+  if (verdict && !verdict.ok) return replyPrivate(interaction, baseMsg(config, 'gwClaimCond', { reasons: verdict.fails.join(', ') }));
   const old = g.claims[interaction.user.id];
-  if (old && interaction.guild.channels.cache.has(old)) return replyPrivate(interaction, mu('gwClaimExists', { channel: `<#${old}>` }));
+  if (old && interaction.guild.channels.cache.has(old)) return replyPrivate(interaction, baseMsg(config, 'gwClaimExists', { channel: `<#${old}>` }));
   const hours = config.giveaways.claimHours;
-  if (hours > 0 && Date.now() - (g.wonAt[interaction.user.id] || g.endedAt || 0) > hours * 3600 * 1000) return replyPrivate(interaction, mu('gwClaimExpired', { hours: String(hours) }));
+  if (hours > 0 && Date.now() - (g.wonAt[interaction.user.id] || g.endedAt || 0) > hours * 3600 * 1000) return replyPrivate(interaction, baseMsg(config, 'gwClaimExpired', { hours: String(hours) }));
   await interaction.deferReply({ ephemeral: true }).catch(() => null);
   const t = require('./tickets');
   const button = config.buttons.find(b => b.id === config.giveaways.categoryId) || config.buttons[0];
@@ -676,7 +373,7 @@ async function handleClaim(interaction, config, id) {
   const res = await t.openTicket({ guild: interaction.guild, user: interaction.user, config, button, bypassLimit: true, extraEmbeds: [embed], extraRecord: { giveaway: { id: g.id, prize: g.prize, url: g.resultUrl || g.url || '' } } });
   if (res.error) return replyPrivate(interaction, res.error);
   g.claims[interaction.user.id] = res.channel.id; save();
-  return replyPrivate(interaction, mu('gwClaimOpened', { channel: `${res.channel}` }));
+  return replyPrivate(interaction, baseMsg(config, 'gwClaimOpened', { channel: `${res.channel}` }));
 }
 
 async function handleReroll(interaction, config, id) {
@@ -687,7 +384,7 @@ async function handleReroll(interaction, config, id) {
 }
 
 // Komutlar (yazıyla ve slash) ortak: metin döndürür
-async function runCommand({ action, config, client, channel, member, user, rest, requirements, hostId }) {
+async function runCommand({ action, config, client, channel, member, user, rest }) {
   if (!config.giveaways.enabled) return { text: baseMsg(config, 'gwDisabled') };
   if (!isStaff(member, config)) return { text: baseMsg(config, 'gwStaffOnly') };
   const arg = String(rest || '').trim().split(/\s+/).filter(Boolean);
@@ -695,15 +392,16 @@ async function runCommand({ action, config, client, channel, member, user, rest,
   const pickId = () => (arg[0] && /^\d{5,}$/.test(arg[0]) ? arg[0] : latest()?.id);
   switch (action) {
     case 'gstart': {
-      const p = parseStart(rest, !requirements);
-      if (!p) return { text: baseMsg(config, 'gwUsage', { usage: '.gstart <süre> <kazanan> <ödül>' }) };
+      const p = parseStart(rest);
+      if (!p) return { text: baseMsg(config, 'gwUsage', { usage: '.gstart <süre> <kazanan> <ödül> [--invite 2 --mesaj 50 --ses 30 --rol @rol --tag X --durum Y]' }) };
       if (!p.ms) return { text: baseMsg(config, 'gwBadDuration') };
-      const res = await start({ client, config, channel, hostId: hostId || p.host || config.giveaways.hostId || user.id, ms: p.ms, winners: p.winners, prize: p.prize, requirements: requirements ? cleanReq(requirements) : p.req });
+      const res = await start({ client, config, channel, hostId: user.id, ms: p.ms, winners: p.winners, prize: p.prize, conds: p.conds, extra: p.extra });
       return { text: res.error || baseMsg(config, 'gwStarted', { url: res.url }) };
     }
     case 'gend': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const r = await finish({ client, config, id }); return { text: r.error || '✅' }; }
-    case 'greroll': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const cnt = arg[arg[0] && /^\d{5,}$/.test(arg[0]) ? 1 : 0] || ''; const n = /^\d{1,2}$/.test(cnt) ? Number(cnt) : undefined; const r = await reroll({ client, config, id, count: n }); return { text: r.error || '✅' }; }
+    case 'greroll': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const n = /^\d{1,2}$/.test(arg[arg[0] && /^\d{5,}$/.test(arg[0]) ? 1 : 0] || '') ? Number(arg[arg[0] && /^\d{5,}$/.test(arg[0]) ? 1 : 0]) : 1; const r = await reroll({ client, config, id, count: n }); return { text: r.error || '✅' }; }
     case 'gcancel': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const r = await cancel({ client, config, id }); return { text: r.error || baseMsg(config, 'gwCancelled') }; }
+    case 'gping': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const r = await ping({ client, config, id }); return { text: r.error || baseMsg(config, 'gwPinged') }; }
     case 'glist': {
       const rows = running();
       if (!rows.length) return { text: baseMsg(config, 'gwListEmpty') };
@@ -718,11 +416,12 @@ let timer = null;
 function startGiveawayWatcher(client) {
   if (timer) return;
   seedVoice(client);
-  if (process.env.GUILD_MEMBERS_INTENT === 'true') for (const guild of client.guilds.cache.values()) cacheInvites(guild).catch(() => null);
   const tick = async () => {
     const { readConfig } = require('./config');
     const config = readConfig();
     for (const g of running()) {
+      if (g.pingRoleId && !g.pingDone) assignAll(client, g).catch(() => null); // yeniden başlatma sonrası dağıtıma devam
+      if (g.remindAt && !g.reminded && g.pingRoleId && Date.now() >= g.remindAt && g.endsAt > Date.now() && await db.claimOnce(`gwrem:${g.id}`)) { g.reminded = true; save(); await ping({ client, config, id: g.id }).catch(() => null); }
       if (g.endsAt > Date.now()) continue;
       if (!(await db.claimOnce(`gwend:${g.id}`))) continue;
       await finish({ client, config, id: g.id }).catch(err => console.error('[ÇEKİLİŞ] bitirilemedi:', err.message));
@@ -732,54 +431,11 @@ function startGiveawayWatcher(client) {
   setTimeout(() => tick().catch(() => null), 3000);
 }
 
-// Panel: tek çekilişin tüm ayrıntısı (şart ilerlemeleri, kazananların şart sonucu, ödül talepleri, zaman çizelgesi)
-function detail({ client, id }) {
-  const g = get(id);
-  if (!g) return null;
-  const nameOf = uid => client.users.cache.get(uid)?.username || g.winnerTags?.[uid] || uid;
-  const uids = new Set([...Object.keys(g.progress || {}), ...g.winners]);
-  const people = [...uids].map(uid => ({
-    id: uid, tag: nameOf(uid), joined: g.entries.includes(uid),
-    messages: g.progress?.[uid]?.messages || 0, voiceMin: Math.floor(voiceMsOf(g, uid) / 60000), invites: g.progress?.[uid]?.invitedIds?.length || 0,
-  })).sort((a, b) => (b.messages + b.voiceMin + b.invites * 10) - (a.messages + a.voiceMin + a.invites * 10)).slice(0, 50);
-  return {
-    ...view(g), createdAt: g.createdAt || 0, hostId: g.hostId, roleId: g.roleId || '', resultUrl: g.resultUrl || '', channelId: g.channelId,
-    entriesSample: g.entries.slice(0, 100).map(u => ({ id: u, tag: nameOf(u) })),
-    people,
-    winnersDetail: g.winners.map(uid => ({
-      id: uid, tag: g.winnerTags?.[uid] || nameOf(uid), wonAt: g.wonAt?.[uid] || 0, claimChannelId: g.claims?.[uid] || '',
-      ok: g.checks?.[uid] ? g.checks[uid].ok : true, failed: g.checks?.[uid]?.failed || [], manual: Boolean(g.checks?.[uid]?.manual), replaced: Boolean(g.replaced?.[uid]),
-    })),
-  };
-}
-
-// Panel: yetkili bir kazananı elle düşürür / geri alır (şart sonucunu değiştirir)
-async function override({ client, config, id, userId, ok, reason }) {
-  const g = get(id);
-  if (!g || g.status !== 'ended' || !g.winners.includes(userId)) return { error: 'Bu kişi bu çekilişin kazananı değil.' };
-  ensure(g);
-  g.checks[userId] = { ok: Boolean(ok), failed: ok ? [] : [String(reason || 'Yetkili tarafından düşürüldü').slice(0, 200)], at: Date.now(), manual: true };
-  if (ok) delete g.replaced[userId];
-  save();
-  if (client && config) await refreshResults({ client, config, g });
-  return { giveaway: g };
-}
-
-// Panel: bir kişinin şartlarının şu anki durumu
-async function checkUser({ client, config, id, userId }) {
-  const g = get(id);
-  if (!g) return { error: 'Çekiliş bulunamadı.' };
-  if (!hasReq(g)) return { results: [], ok: true };
-  const res = await evaluate({ client, config, g, userId });
-  return { ok: res.ok, results: res.results.map(x => ({ label: x.label, ok: x.ok, cur: x.cur, need: x.need })) };
-}
-
 // Siteye / panele giden sade görünüm
 const view = g => ({
   id: g.id, prize: g.prize, status: g.status, winnersCount: g.winnersCount, entries: g.entries.length,
-  endsAt: g.endsAt, endedAt: g.endedAt || 0, createdAt: g.createdAt || 0, hostTag: g.hostTag || '', channelId: g.channelId, url: g.url || '',
-  requirements: g.requirements || null,
-  winners: g.winners.map(id => ({ id, tag: g.winnerTags?.[id] || id, claimed: Boolean(g.claims?.[id]), disq: g.checks?.[id]?.ok === false, failed: g.checks?.[id]?.failed || [] })),
+  endsAt: g.endsAt, endedAt: g.endedAt || 0, hostTag: g.hostTag || '', channelId: g.channelId, url: g.url || '',
+  conds: g.conds || {}, hasPingRole: Boolean(g.pingRoleId), winners: g.winners.map(id => ({ id, tag: g.winnerTags?.[id] || id, ok: g.verdict?.[id]?.ok !== false, claimed: Boolean(g.claims?.[id]) })),
 });
 
-module.exports = { parseDuration, parseStart, cleanReq, hasReq, list, running, get, start, finish, reroll, cancel, remove, handleJoin, handleStatus, handleInfo, handlePeople, handlePeopleSelect, setHost, handleClaim, handleReroll, runCommand, startGiveawayWatcher, view, detail, override, checkUser, trackMessage, voiceUpdate, onMemberJoin, onMemberLeave, flush };
+module.exports = { ping, memberJoined, normExtra, countMessage, voiceUpdate, normConds, parseDuration, parseStart, list, running, get, start, finish, reroll, cancel, remove, handleJoin, handleClaim, handleReroll, runCommand, startGiveawayWatcher, view };
