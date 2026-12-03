@@ -365,7 +365,7 @@ function readConfig() {
   try { return normalizeConfig(raw); }
   catch (err) {
     console.error('[CONFIG] Ayar dosyası hatalı, varsayılan kullanılıyor:', err.message);
-    return defaultConfig();
+    try { return normalizeConfig(defaultConfig()); } catch { return defaultConfig(); } // varsayılan da normalize edilsin (eksik bölüm kalmasın)
   }
 }
 

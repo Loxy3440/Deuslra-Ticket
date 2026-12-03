@@ -98,7 +98,7 @@ function runningEmbed(config, g) {
     )
     .setFooter({ text: `ID: ${g.id} • ${config.brandName}` });
   if (g.description) e.setDescription(g.description); // açıklama sadece yazıldıysa görünür
-  const thumb = g.thumbnailUrl || config.giveaways.thumbnailUrl, image = g.imageUrl || config.giveaways.imageUrl;
+  const thumb = g.thumbnailUrl || config.giveaways?.thumbnailUrl, image = g.imageUrl || config.giveaways?.imageUrl;
   if (thumb) e.setThumbnail(thumb);
   if (image) e.setImage(image);
   const lines = condLines(config, g.conds);
@@ -234,7 +234,7 @@ async function memberJoined(member) {
 
 async function start({ client, config, channel, hostId, ms, winners, prize, roleId, conds, extra }) {
   const x = normExtra(extra);
-  if (!config.giveaways.enabled) return { error: baseMsg(config, 'gwDisabled') };
+  if (!config.giveaways?.enabled) return { error: baseMsg(config, 'gwDisabled') };
   if (ms < MIN_MS || ms > MAX_MS) return { error: baseMsg(config, 'gwBadDuration') };
   if (!channel?.send) return { error: 'Kanal bulunamadı.' };
   const g = { id: '', channelId: channel.id, guildId: channel.guild?.id || '', prize, winnersCount: winners, hostId, hostTag: await tagOf(client, hostId), conds: normConds({ ...conds, roleId: conds?.roleId || roleId }), description: x.description, thumbnailUrl: x.thumbnailUrl, imageUrl: x.imageUrl, pingName: x.pingName, pingRoleId: '', msgCounts: {}, voiceMs: {}, verdict: {}, endsAt: Date.now() + ms, createdAt: Date.now(), status: 'running', entries: [], winners: [], winnerTags: {}, wonAt: {}, claims: {} };
@@ -357,11 +357,11 @@ async function handleClaim(interaction, config, id) {
   if (verdict && !verdict.ok) return replyPrivate(interaction, baseMsg(config, 'gwClaimCond', { reasons: verdict.fails.join(', ') }));
   const old = g.claims[interaction.user.id];
   if (old && interaction.guild.channels.cache.has(old)) return replyPrivate(interaction, baseMsg(config, 'gwClaimExists', { channel: `<#${old}>` }));
-  const hours = config.giveaways.claimHours;
+  const hours = config.giveaways?.claimHours ?? 72;
   if (hours > 0 && Date.now() - (g.wonAt[interaction.user.id] || g.endedAt || 0) > hours * 3600 * 1000) return replyPrivate(interaction, baseMsg(config, 'gwClaimExpired', { hours: String(hours) }));
   await interaction.deferReply({ ephemeral: true }).catch(() => null);
   const t = require('./tickets');
-  const button = config.buttons.find(b => b.id === config.giveaways.categoryId) || config.buttons[0];
+  const button = config.buttons.find(b => b.id === config.giveaways?.categoryId) || config.buttons[0];
   if (!button) return replyPrivate(interaction, 'Çekiliş ödül kategorisi bulunamadı (Panel > Kategoriler).');
   const mm = (k, v) => baseMsg(config, k, { user: `<@${interaction.user.id}>`, prize: g.prize, ...v });
   const embed = new EmbedBuilder().setColor(config.colors.success).setTitle(mm('gwTicketTitle').slice(0, 256)).setDescription(mm('gwTicketText').slice(0, 4000))
@@ -385,7 +385,7 @@ async function handleReroll(interaction, config, id) {
 
 // Komutlar (yazıyla ve slash) ortak: metin döndürür
 async function runCommand({ action, config, client, channel, member, user, rest }) {
-  if (!config.giveaways.enabled) return { text: baseMsg(config, 'gwDisabled') };
+  if (!config.giveaways?.enabled) return { text: baseMsg(config, 'gwDisabled') };
   if (!isStaff(member, config)) return { text: baseMsg(config, 'gwStaffOnly') };
   const arg = String(rest || '').trim().split(/\s+/).filter(Boolean);
   const latest = () => list().find(g => g.channelId === channel.id && g.status === (action === 'greroll' ? 'ended' : 'running')) || list().find(g => g.status === (action === 'greroll' ? 'ended' : 'running'));

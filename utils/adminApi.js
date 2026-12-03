@@ -41,6 +41,7 @@ function liveCounts(client) {
 // Herkese açık site için: sadece zararsız bilgiler (kategori adları, panel yazısı, sayılar)
 function publicStats(client) {
   const cfg = readConfig();
+  const G = cfg.giveaways || { enabled: false }; // eski/eksik ayar dosyasında site çökmesin
   const ready = client.isReady();
   const guild = ready ? getGuild(client) : null;
   const panelUrl = guild && cfg.panel.channelId ? `https://discord.com/channels/${guild.id}/${cfg.panel.channelId}` : '';
@@ -59,11 +60,11 @@ function publicStats(client) {
       description: cfg.panel.description, color: cfg.panel.color, footer: cfg.panel.footer,
     },
     site: cfg.site,
-    categories: cfg.buttons.map(b => ({ id: b.id, label: b.label, emoji: b.emoji, description: b.description, color: b.color, hidden: b.hidden, giveaway: cfg.giveaways.enabled && b.id === cfg.giveaways.categoryId })),
-    giveaways: cfg.giveaways.enabled && cfg.giveaways.showOnSite ? {
+    categories: cfg.buttons.map(b => ({ id: b.id, label: b.label, emoji: b.emoji, description: b.description, color: b.color, hidden: b.hidden, giveaway: Boolean(G.enabled && b.id === G.categoryId) })),
+    giveaways: G.enabled && G.showOnSite ? {
       running: gw.running().slice(0, 10).map(gw.view),
-      ended: gw.list().filter(g => g.status === 'ended').slice(0, 6).map(g => { const v = gw.view(g); if (!cfg.giveaways.showWinnersOnSite) v.winners = []; return v; }),
-      claimHours: cfg.giveaways.claimHours, showWinners: cfg.giveaways.showWinnersOnSite,
+      ended: gw.list().filter(g => g.status === 'ended').slice(0, 6).map(g => { const v = gw.view(g); if (!G.showWinnersOnSite) v.winners = []; return v; }),
+      claimHours: G.claimHours, showWinners: G.showWinnersOnSite,
     } : null,
   };
 }
@@ -210,11 +211,11 @@ const handlers = {
   },
 
   // ---- Çekilişler ----
-  'GET giveaways': async () => ({ items: gw.list().slice(0, 100).map(gw.view), enabled: readConfig().giveaways.enabled }),
+  'GET giveaways': async () => ({ items: gw.list().slice(0, 100).map(gw.view), enabled: Boolean(readConfig().giveaways?.enabled) }),
   'POST giveaways/start': async (client, body) => {
     const guild = needGuild(client);
     const config = readConfig();
-    const channel = guild.channels.cache.get(String(body.channelId || '') || config.giveaways.channelId);
+    const channel = guild.channels.cache.get(String(body.channelId || '') || config.giveaways?.channelId);
     if (!channel) throw new ApiError(400, 'Çekilişin yapılacağı kanalı seç (ya da Ayarlar\'da varsayılan kanalı belirle).');
     const ms = gw.parseDuration(body.duration);
     const res = await gw.start({ client, config, channel, hostId: client.user.id, ms, winners: Math.min(Math.max(parseInt(body.winners, 10) || 1, 1), 20), prize: String(body.prize || '').trim().slice(0, 200), conds: body.conds || {}, extra: { description: body.description, thumbnailUrl: body.thumbnailUrl ? await resolveMediaUrl(String(body.thumbnailUrl), 'Küçük görsel') : '', imageUrl: body.imageUrl ? await resolveMediaUrl(String(body.imageUrl), 'Büyük görsel') : '', pingName: body.pingName, remindMinutes: body.remindMinutes } });
