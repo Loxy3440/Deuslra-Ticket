@@ -95,32 +95,6 @@ const cleanUrl = (v, label = 'Görsel') => {
   if (!/^https?:\/\/\S{1,2000}$/i.test(s)) throw new ConfigError(`${label} adresi geçersiz: http:// veya https:// ile başlamalı, boşluk içermemeli ve 2000 karakteri geçmemeli.`);
   return s;
 };
-// Ticket açılış mesajları: embed / line (çizgi resmi) / yazı; en fazla 10 tane
-const OPEN_TYPES = ['embed', 'line', 'text'];
-const cleanOpenMessages = (list, label) => (Array.isArray(list) ? list : []).slice(0, 10).map((m, i) => {
-  const e = m?.embed && typeof m.embed === 'object' ? m.embed : {};
-  const fields = (Array.isArray(e.fields) ? e.fields : []).slice(0, 10).map(f => ({ name: str(f?.name, 256), value: str(f?.value, 1024), inline: bool(f?.inline, false) })).filter(f => f.name || f.value);
-  const where = `${label} ${i + 1}. açılış mesajı`;
-  return {
-    id: str(m?.id, 40) || `m${i + 1}`,
-    enabled: bool(m?.enabled, true),
-    name: str(m?.name, 60),
-    type: OPEN_TYPES.includes(m?.type) ? m.type : 'embed',
-    content: str(m?.content, 2000),
-    lineUrl: str(m?.lineUrl, 2000) && (/\{\w+\}/.test(str(m?.lineUrl, 2000)) ? str(m?.lineUrl, 2000) : cleanUrl(m?.lineUrl, `${where} · çizgi resmi`)),
-    lineMode: m?.lineMode === 'embed' ? 'embed' : 'plain',
-    embed: {
-      title: str(e.title, 256), description: str(e.description, 4000), color: cleanColorOr(e.color, ''),
-      authorName: str(e.authorName, 256), authorIcon: cleanUrl(e.authorIcon, `${where} · üst yazı ikonu`),
-      thumbnailUrl: str(e.thumbnailUrl, 2000) && (/\{\w+\}/.test(str(e.thumbnailUrl, 2000)) ? str(e.thumbnailUrl, 2000) : cleanUrl(e.thumbnailUrl, `${where} · küçük resim`)),
-      imageUrl: str(e.imageUrl, 2000) && (/\{\w+\}/.test(str(e.imageUrl, 2000)) ? str(e.imageUrl, 2000) : cleanUrl(e.imageUrl, `${where} · büyük resim`)),
-      footer: str(e.footer, 2048), timestamp: bool(e.timestamp, false), fields,
-    },
-    buttons: (Array.isArray(m?.buttons) ? m.buttons : []).slice(0, 5).map(b => ({ label: str(b?.label, 80), emoji: str(b?.emoji, 64), url: cleanUrl(b?.url, `${where} · buton linki`) })).filter(b => b.url && (b.label || b.emoji)),
-    pingOwner: bool(m?.pingOwner, false), pingStaff: bool(m?.pingStaff, false), pin: bool(m?.pin, false),
-    delaySeconds: clampInt(m?.delaySeconds, 0, 60, 0),
-  };
-});
 const cleanColorOr = (v, def) => (/^#[0-9a-f]{6}$/i.test(String(v ?? '').trim()) ? String(v).trim() : def);
 // Kanal adı kalıbı: küçük harf/rakam/-/_ ve {number} {user}; {number} zorunlu
 const cleanChannelFormat = v => {
@@ -267,7 +241,6 @@ function normalizeConfig(input) {
   });
 
   const g = c.giveaways && typeof c.giveaways === 'object' ? c.giveaways : {};
-  const gs = g.site && typeof g.site === 'object' ? g.site : {};
   const used = new Set();
   const rawButtons = Array.isArray(c.buttons) ? [...c.buttons] : [];
   // Çekiliş sistemi açıksa ödül talepleri için gizli bir "Çekiliş Ödülü" ticket kategorisi hazır bulunur
@@ -304,7 +277,6 @@ function normalizeConfig(input) {
       maxOpen: clampInt(b?.maxOpen, 0, 10, 0),
       hidden: bool(b?.hidden, false),
       faq: { enabled: bool(b?.faq?.enabled, false) && Boolean(str(b?.faq?.text, 1500)), title: str(b?.faq?.title, 100), text: str(b?.faq?.text, 1500) },
-      openMessages: cleanOpenMessages(b?.openMessages, `"${label}" kategorisinin`),
     };
   });
 
@@ -314,7 +286,6 @@ function normalizeConfig(input) {
 
   return {
     version: 1,
-    openMessages: cleanOpenMessages(c.openMessages, 'Genel'),
     giveaways: {
       enabled: gwEnabled,
       channelId: cleanId(g.channelId),
@@ -322,12 +293,8 @@ function normalizeConfig(input) {
       claimHours: clampInt(g.claimHours, 0, 720, 72),
       showOnSite: bool(g.showOnSite, true),
       showWinnersOnSite: bool(g.showWinnersOnSite, true),
-      hostId: cleanId(g.hostId), // varsayılan düzenleyen (kullanıcı ID); boşsa çekilişi başlatan kişi / bot
-      site: { // sitedeki çekiliş bölümü seçenekleri
-        host: bool(gs.host, true), requirements: bool(gs.requirements, true), entries: bool(gs.entries, true), channel: bool(gs.channel, true),
-        countdown: bool(gs.countdown, true), filters: bool(gs.filters, true), howTo: bool(gs.howTo, true), showCancelled: bool(gs.showCancelled, false),
-        maxRunning: clampInt(gs.maxRunning, 1, 30, 10), maxEnded: clampInt(gs.maxEnded, 1, 50, 8), layout: ['cards', 'list'].includes(gs.layout) ? gs.layout : 'cards',
-      },
+      thumbnailUrl: cleanUrl(g.thumbnailUrl, 'Çekiliş küçük görsel'),
+      imageUrl: cleanUrl(g.imageUrl, 'Çekiliş büyük görsel'),
     },
     brandName: str(c.brandName, 40) || d.brandName,
     guildId: cleanId(c.guildId),
@@ -398,7 +365,7 @@ function readConfig() {
   try { return normalizeConfig(raw); }
   catch (err) {
     console.error('[CONFIG] Ayar dosyası hatalı, varsayılan kullanılıyor:', err.message);
-    return defaultConfig();
+    try { return normalizeConfig(defaultConfig()); } catch { return defaultConfig(); } // varsayılan da normalize edilsin (eksik bölüm kalmasın)
   }
 }
 
@@ -441,4 +408,5 @@ function writePanelState(state) { db.set('panel-message', state); }
 
 module.exports = {
   ConfigError, PANEL_STYLES, ROOT, DATA_DIR, CONFIG_PATH, defaultConfig, normalizeConfig,
-  readConfig, writeConfig, getGuildId, buildTicketTopic, parseTicket, readPanelState, writePanelState, slug, cleanOpenMessages };
+  readConfig, writeConfig, getGuildId, buildTicketTopic, parseTicket, readPanelState, writePanelState, slug,
+};
