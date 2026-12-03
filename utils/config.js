@@ -371,6 +371,8 @@ function readConfig() {
 
 function writeConfig(input) {
   const clean = normalizeConfig(input);
+  const prev = db.get('config', null);
+  if (prev && JSON.stringify(prev) !== JSON.stringify(clean)) db.set('config-backup', { savedAt: Date.now(), config: prev }); // üzerine yazılmadan önceki ayar saklanır
   db.set('config', clean);
   return clean;
 }

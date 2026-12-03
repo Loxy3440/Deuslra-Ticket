@@ -10,6 +10,7 @@ const FILES = {
   'panel-message': path.join(ROOT, 'data', 'panel-message.json'),
   tickets: path.join(ROOT, 'data', 'tickets.json'),
   giveaways: path.join(ROOT, 'data', 'giveaways.json'),
+  'config-backup': path.join(ROOT, 'data', 'config-backup.json'),
 };
 
 let mode = 'file';
