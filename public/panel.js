@@ -685,7 +685,17 @@ function commandsPane() {
       check(k, 'deleteInvocation', 'Komutu yazan kişinin mesajını sil (botta "Mesajları Yönet" izni gerekir)')),
     h('div', { class: 'card' },
       h('div', { class: 'bhead' }, h('div', {}, h('h2', {}, 'Komutlar'), h('p', { class: 'hint' }, 'Aynı eylemi birden çok adla ekleyebilirsin. Ad ve ek adlar benzersiz olmalı.')),
-        h('button', { class: 'btn sm', onclick: () => { if (k.list.length >= 40) return toast('En fazla 40 komut.', 'err'); k.list.push({ id: '', name: '', aliases: [], action: 'reply', enabled: true, permission: 'everyone', roleIds: [], ticketOnly: false, cooldownSeconds: 0, description: '', response: '' }); dirty(); draw(); } }, '+ Komut ekle')),
+        h('div', { class: 'acts' }, h('button', { class: 'btn ghost sm', onclick: () => {
+          const used = new Set(); k.list.forEach(c => { used.add(c.name); (c.aliases || []).forEach(a => used.add(a)); });
+          const have = new Set(k.list.map(c => c.action));
+          const add = (schema.defaultCommands || []).filter(c => !have.has(c.action) && !used.has(c.name));
+          if (!add.length) return toast('Bütün varsayılan komutlar zaten ekli.');
+          const room = 40 - k.list.length;
+          if (room <= 0) return toast('En fazla 40 komut.', 'err');
+          add.slice(0, room).forEach(c => k.list.push({ ...JSON.parse(JSON.stringify(c)), roleIds: [], aliases: [] }));
+          dirty(); draw(); toast(`${Math.min(add.length, room)} komut eklendi. Kaydetmeyi unutma.`);
+        } }, '⚡ Tüm komutları ekle'),
+        h('button', { class: 'btn sm', onclick: () => { if (k.list.length >= 40) return toast('En fazla 40 komut.', 'err'); k.list.push({ id: '', name: '', aliases: [], action: 'reply', enabled: true, permission: 'everyone', roleIds: [], ticketOnly: false, cooldownSeconds: 0, description: '', response: '' }); dirty(); draw(); } }, '+ Komut ekle'))),
       list),
     h('div', { class: 'card' }, h('h2', {}, 'Hangi eylem neye bağlı?'), h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'Komutlar bu eylemlerden birini çalıştırır; slash komutları ve butonlarla aynı işi yapar.'), table));
 }

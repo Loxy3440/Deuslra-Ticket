@@ -6,7 +6,7 @@ const { publishPanel } = require('./panel');
 const { runDiagnostics } = require('./diagnostics');
 const { resolveMediaUrl } = require('./media');
 const { MESSAGE_DEFS, SITE_DEFS } = require('./messages');
-const { ACTIONS, PERMISSIONS } = require('./commandDefs');
+const { ACTIONS, PERMISSIONS, DEFAULT_COMMANDS } = require('./commandDefs');
 const { VAR_DOCS } = require('./variables');
 
 class ApiError extends Error {
@@ -168,7 +168,7 @@ const handlers = {
 
   // Mesajlar ve site yazılarının listesi (panelde otomatik form olarak çizilir)
   'GET schema': async () => ({
-    messages: MESSAGE_DEFS, site: SITE_DEFS, vars: VAR_DOCS, actions: ACTIONS, permissions: PERMISSIONS,
+    messages: MESSAGE_DEFS, site: SITE_DEFS, vars: VAR_DOCS, actions: ACTIONS, permissions: PERMISSIONS, defaultCommands: DEFAULT_COMMANDS,
     intentOn: process.env.MESSAGE_CONTENT_INTENT === 'true', // yazıyla komutlar için şart
     presenceOn: process.env.USE_PRESENCE === 'true', // çekiliş "durum" şartı için
     membersOn: process.env.GUILD_MEMBERS_INTENT === 'true', // çekiliş "davet" şartı için
