@@ -15,7 +15,13 @@ module.exports = {
       .addIntegerOption(o => o.setName('ses').setDescription('Şart: çekiliş boyunca seste en az kaç dakika kalmalı').setMinValue(1).setMaxValue(100000).setRequired(false))
       .addIntegerOption(o => o.setName('mesaj').setDescription('Şart: çekiliş boyunca en az kaç mesaj yazmalı').setMinValue(1).setMaxValue(100000).setRequired(false))
       .addUserOption(o => o.setName('duzenleyen').setDescription('Düzenleyen olarak görünecek kişi (boşsa sen)').setRequired(false))
+      .addStringOption(o => o.setName('aciklama').setDescription('Embed açıklaması (yazarsan çekilişe özel görünür)').setMaxLength(1500).setRequired(false))
+      .addStringOption(o => o.setName('bildirim').setDescription('Herkese verilip katılandan alınan etiket rolünün adı').setMaxLength(100).setRequired(false))
+      .addIntegerOption(o => o.setName('hatirlat').setDescription('Bitmeye kaç dk kala katılmayanlar etiketlensin').setMinValue(1).setRequired(false))
+      .addStringOption(o => o.setName('kucuk').setDescription('Küçük görsel (thumbnail) adresi').setRequired(false))
+      .addStringOption(o => o.setName('buyuk').setDescription('Büyük görsel adresi').setRequired(false))
       .addIntegerOption(o => o.setName('invite').setDescription('Şart: çekiliş boyunca en az kaç kişi davet etmeli').setMinValue(1).setMaxValue(10000).setRequired(false)))
+    .addSubcommand(s => s.setName('etiketle').setDescription('Katılmayanları etiketle').addStringOption(idOpt))
     .addSubcommand(s => s.setName('bitir').setDescription('Çekilişi şimdi bitir').addStringOption(idOpt))
     .addSubcommand(s => s.setName('tekrar').setDescription('Tekrar çek').addStringOption(idOpt).addIntegerOption(o => o.setName('adet').setDescription('Kaç yeni kazanan').setMinValue(1).setMaxValue(20)))
     .addSubcommand(s => s.setName('iptal').setDescription('Çekilişi iptal et').addStringOption(idOpt))
@@ -36,8 +42,9 @@ module.exports = {
       messages: interaction.options.getInteger('mesaj') || 0,
       invites: interaction.options.getInteger('invite') || 0,
     } : undefined;
-    const action = { baslat: 'gstart', bitir: 'gend', tekrar: 'greroll', iptal: 'gcancel', liste: 'glist' }[sub];
-    const r = await gw.runCommand({ action, config, client: interaction.client, channel: interaction.channel, member: interaction.member, user: interaction.user, rest, requirements, hostId: interaction.options.getUser('duzenleyen')?.id });
+    const action = { baslat: 'gstart', bitir: 'gend', tekrar: 'greroll', iptal: 'gcancel', liste: 'glist', etiketle: 'gping' }[sub];
+    const extra = sub === 'baslat' ? { description: interaction.options.getString('aciklama') || '', pingName: interaction.options.getString('bildirim') || '', remindMinutes: interaction.options.getInteger('hatirlat') || 0, thumbnailUrl: interaction.options.getString('kucuk') || '', imageUrl: interaction.options.getString('buyuk') || '' } : undefined;
+    const r = await gw.runCommand({ action, config, client: interaction.client, channel: interaction.channel, member: interaction.member, user: interaction.user, rest, requirements, hostId: interaction.options.getUser('duzenleyen')?.id, extra });
     await interaction.editReply({ content: r.text || '✅', allowedMentions: { parse: [] } });
   },
 };

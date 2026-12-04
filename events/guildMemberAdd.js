@@ -6,5 +6,6 @@ module.exports = {
   name: Events.GuildMemberAdd,
   async execute(member) {
     try { await gw.onMemberJoin(member); } catch (err) { console.error('[ÇEKİLİŞ] davet takibi:', err.message); }
+    try { await gw.memberJoinedPing(member); } catch (err) { console.error('[ÇEKİLİŞ] bildirim rolü:', err.message); }
   },
 };

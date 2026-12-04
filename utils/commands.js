@@ -250,7 +250,7 @@ async function performAction(ctx) {
       const text = r.error ? `❌ ${r.error}` : emo.reportText(r.summary);
       return wait?.edit ? wait.edit({ content: text, allowedMentions: { parse: [] } }).catch(() => say(text, { allowedMentions: { parse: [] } })) : say(text, { allowedMentions: { parse: [] } });
     }
-    case 'gstart': case 'gend': case 'greroll': case 'gcancel': case 'glist': {
+    case 'gstart': case 'gend': case 'greroll': case 'gcancel': case 'glist': case 'gping': {
       const r = await require('./giveaways').runCommand({ action: sw, config, client: guild.client, channel, member, user, rest });
       return say(r.text, { allowedMentions: { parse: [] } });
     }

@@ -100,8 +100,13 @@ const ACTIONS = {
   },
   gstart: {
     label: 'Çekiliş başlat', usage: '<süre> <kazanan> <ödül>', needsTicket: false, perm: 'staff',
-    desc: 'Yazdığın kanalda çekiliş başlatır. Örn: ".gstart 1h 3 1M OwO Cash" = 1 saat sürer, 3 kazanan, ödül "1M OwO Cash". Süre: 30m, 2h, 1d, 1h30m. Kazananlar sonuç mesajındaki "Ödülünü Al" butonuyla ödül talebi (ticket) açar. Şart eklemek için ödülün sonuna | koyup yaz: ".gstart 1d 2 Nitro | invite=2 mesaj=50 ses=30 tag rol=@rol durum=.gg/deuslra" (invite = davet sayısı, mesaj = mesaj sayısı, ses = dakika, tag = sunucu etiketi, rol = rol etiketi veya ID, durum = özel durumda geçmesi gereken yazı, boşluksuz). Düzenleyen olarak başka birini göstermek için duzenleyen=KULLANICI_ID ekle. Mesaj / ses / invite çekiliş başladıktan sonrasını sayar. Şartı yapmayan kazanan ödülü alamaz, tekrar çekilir.',
+    desc: 'Yazdığın kanalda çekiliş başlatır. Örn: ".gstart 1h 3 1M OwO Cash" = 1 saat sürer, 3 kazanan, ödül "1M OwO Cash". Süre: 30m, 2h, 1d, 1h30m. Kazananlar sonuç mesajındaki "Ödülünü Al" butonuyla ödül talebi (ticket) açar. Şart eklemek için ödülün sonuna | koyup yaz: ".gstart 1d 2 Nitro | invite=2 mesaj=50 ses=30 tag rol=@rol durum=.gg/deuslra" (invite = davet sayısı, mesaj = mesaj sayısı, ses = dakika, tag = sunucu etiketi, rol = rol etiketi veya ID, bildirim = herkese verilip katılandan alınan etiket rolünün adı (boşluksuz), hatirlat = bitmeye kaç dk kala katılmayanlar etiketlensin, kucuk / resim = küçük / büyük görsel adresi, durum = özel durumda geçmesi gereken yazı, boşluksuz). Düzenleyen olarak başka birini göstermek için duzenleyen=KULLANICI_ID ekle. Mesaj / ses / invite çekiliş başladıktan sonrasını sayar. Şartı yapmayan kazanan ödülü alamaz, tekrar çekilir.',
     links: 'Panelde Çekilişler sekmesinden de başlatılır; slash karşılığı /cekilis baslat (şartlar: rol, tag, durum, ses, mesaj, invite seçenekleri).',
+  },
+  gping: {
+    label: 'Katılmayanları etiketle', usage: '[çekiliş ID]', needsTicket: false, perm: 'staff',
+    desc: 'Çekilişe katılmayanları bildirim rolünü etiketleyerek uyarır (çekiliş bildirim rolüyle başlatılmış olmalı: ".gstart 1d 1 Nitro | bildirim=3ayliknitro" ya da panelden). ID yazmazsan en son çalışan çekiliş.',
+    links: '',
   },
   gend: {
     label: 'Çekilişi şimdi bitir', usage: '[çekiliş ID]', needsTicket: false, perm: 'staff',
@@ -172,6 +177,7 @@ const DEFAULT_COMMANDS = [
   mk('gend', 'gend', { description: 'Çekilişi bitirir' }),
   mk('greroll', 'greroll', { description: 'Çekilişi tekrar çeker' }),
   mk('gcancel', 'gcancel', { description: 'Çekilişi iptal eder' }),
+  mk('gping', 'gping', { description: 'Katılmayanları etiketler' }),
   mk('glist', 'glist', { description: 'Çalışan çekilişleri listeler' }),
   mk('help', 'help', { description: 'Kullanabildiğin komutları listeler' }),
 ];

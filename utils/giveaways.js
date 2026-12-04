@@ -16,7 +16,42 @@ function data() {
   if (!state) { state = db.get('giveaways', null) || { items: {} }; if (!state.items) state.items = {}; }
   return state;
 }
+// Birden fazla bot kopyası (örn. Render'da deploy geçişi) aynı kaydı yazarsa biri diğerinin çekilişini göremez ve "çekiliş yok / artık yok" der.
+// Her kayda son değişiklik zamanı (_u) yazılır; kayıt bulunamayınca ve 15 sn'de bir Mongo'daki güncel hal birleştirilir (yeni olan kazanır).
+const stampOf = new Map();
+const strip = g => JSON.stringify(g, (k, v) => (k === '_u' ? undefined : v));
+function stampChanged() {
+  const recent = Date.now() - 86400e3;
+  for (const [id, g] of Object.entries(state.items)) {
+    if (g.status !== 'running' && (g.endedAt || 0) < recent) continue;
+    const j = strip(g);
+    if (stampOf.get(id) !== j) { g._u = Date.now(); stampOf.set(id, j); }
+  }
+}
+let refreshing = null;
+async function refresh() {
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    const remote = await db.reload('giveaways');
+    if (!remote || typeof remote !== 'object') return;
+    const st = data();
+    st.deleted ||= {};
+    for (const [id, t] of Object.entries(remote.deleted || {})) { st.deleted[id] = t; delete st.items[id]; }
+    for (const [id, r] of Object.entries(remote.items || {})) {
+      if (st.deleted[id]) continue;
+      const l = st.items[id];
+      if (!l || (r._u || 0) > (l._u || 0)) { st.items[id] = r; stampOf.set(id, strip(r)); }
+    }
+  })().catch(() => null).finally(() => { refreshing = null; });
+  return refreshing;
+}
+// Düğme/komutta ilgili çekiliş bellekte yoksa önce güncel kaydı çek
+async function syncFor(interaction) {
+  const ids = [interaction.message?.id, ...String(interaction.customId || '').split(':').filter(x => /^\d{15,25}$/.test(x))].filter(Boolean);
+  if (ids.some(id => !data().items[id])) await refresh();
+}
 function save() {
+  stampChanged();
   const ids = Object.keys(data().items);
   if (ids.length > MAX_RECORDS) {
     ids.sort((a, b) => (state.items[a].createdAt || 0) - (state.items[b].createdAt || 0));
@@ -82,9 +117,12 @@ function parseStart(rest, allowFlags = true) {
   const bar = allowFlags ? raw.indexOf('|') : -1;
   const head = bar >= 0 ? raw.slice(0, bar) : raw;
   let host = '';
+  const extra = {};
   const flagText = bar >= 0 ? raw.slice(bar + 1).split(/\s+/).filter(t => {
     const m = /^(?:duzenleyen|düzenleyen|host)=(.*)$/i.exec(t);
     if (m) { host = (m[1].match(/\d{5,25}/) || [])[0] || ''; return false; }
+    const x = /^(bildirim|ping|hatirlat|kucuk|thumb|resim|image)=(.*)$/i.exec(t);
+    if (x) { extra[{ bildirim: 'pingName', ping: 'pingName', hatirlat: 'remindMinutes', kucuk: 'thumbnailUrl', thumb: 'thumbnailUrl', resim: 'imageUrl', image: 'imageUrl' }[x[1].toLowerCase()]] = x[2]; return false; }
     return true;
   }).join(' ') : '';
   const req = bar >= 0 ? parseReqFlags(flagText) : emptyReq();
@@ -95,7 +133,7 @@ function parseStart(rest, allowFlags = true) {
   if (parts.length > 2 && /^\d{1,2}$/.test(parts[1])) { winners = Number(parts[1]); from = 2; }
   const prize = parts.slice(from).join(' ').slice(0, 200);
   if (!prize) return null;
-  return { ms, winners: Math.min(Math.max(winners, 1), 20), prize, req, host };
+  return { ms, winners: Math.min(Math.max(winners, 1), 20), prize, req, host, extra };
 }
 
 const mentionList = ids => ids.map(id => `• <@${id}>`).join('\n');
@@ -304,8 +342,8 @@ function templEmbed(config, g, vars, o) {
   const title = m(o.titleKey).trim(); if (title) e.setTitle(title.slice(0, 256));
   const desc = (o.desc ?? m(o.descKey)).trim(); if (desc) e.setDescription(desc.slice(0, 4000));
   const author = o.authorKey ? m(o.authorKey).trim() : ''; if (author) e.setAuthor({ name: author.slice(0, 256) });
-  const thumb = o.thumbKey && httpUrl(m(o.thumbKey)); if (thumb) e.setThumbnail(thumb);
-  const image = o.imageKey && httpUrl(m(o.imageKey)); if (image) e.setImage(image);
+  const thumb = httpUrl(g.thumbnailUrl) || (o.thumbKey && httpUrl(m(o.thumbKey))); if (thumb) e.setThumbnail(thumb); // çekilişe özel görsel varsa o, yoksa mesaj ayarlarındaki
+  const image = httpUrl(g.imageUrl) || (o.imageKey && httpUrl(m(o.imageKey))); if (image) e.setImage(image);
   const inlineOn = !/^(hay[ıi]r|no|false|0)$/i.test(baseMsg(config, 'gwFieldsInline').trim());
   const fields = [];
   for (const id of baseMsg(config, o.orderKey).toLowerCase().split(/[\s,;|]+/).filter(Boolean)) {
@@ -320,7 +358,7 @@ function templEmbed(config, g, vars, o) {
 }
 const RUN_KEYS = { titleKey: 'gwRunTitle', descKey: 'gwRunDesc', colorKey: 'gwRunColor', authorKey: 'gwRunAuthor', thumbKey: 'gwRunThumb', imageKey: 'gwRunImage', footerKey: 'gwRunFooter', orderKey: 'gwRunOrder', fields: RUN_FIELDS };
 
-const runningEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ...RUN_KEYS, defColor: config.colors.main });
+const runningEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ...RUN_KEYS, defColor: config.colors.main, desc: g.description ? g.description.slice(0, 4000) : undefined }); // çekilişe özel açıklama yazıldıysa o görünür
 const endedEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ...RUN_KEYS, titleKey: 'gwEndTitle', descKey: 'gwEndDesc', colorKey: 'gwEndColor', defColor: config.colors.warning,
   desc: g.winners.length ? undefined : baseMsg(config, 'gwNoEntries') });
 const cancelledEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ...RUN_KEYS, titleKey: 'gwCancelTitle', descKey: 'gwCancelDesc', colorKey: 'gwCancelColor', defColor: config.colors.danger || config.colors.warning });
@@ -339,7 +377,56 @@ const resultRow = (config, id) => [new ActionRowBuilder().addComponents(...[gwBt
 async function fetchChannel(client, id) { return client.channels.cache.get(id) || (await client.channels.fetch(id).catch(() => null)); }
 async function tagOf(client, id) { return (await client.users.fetch(id).catch(() => null))?.username || id; }
 
-async function start({ client, config, channel, hostId, ms, winners, prize, roleId, requirements }) {
+// ---------- Bildirim rolü: herkese verilir, katılandan alınır, ayrılırsa geri verilir; katılmayanları etiketlemek için ----------
+function normExtra(x = {}) {
+  return {
+    description: String(x.description || '').trim().slice(0, 1500),
+    thumbnailUrl: httpUrl(x.thumbnailUrl) || '', imageUrl: httpUrl(x.imageUrl) || '',
+    pingName: String(x.pingName || '').trim().slice(0, 100),
+    remindMinutes: Math.min(Math.max(parseInt(x.remindMinutes, 10) || 0, 0), 43200),
+  };
+}
+const assigning = new Set();
+async function assignAll(client, g) {
+  const guild = client.guilds?.cache?.get(g.guildId);
+  if (!guild || !g.pingRoleId || assigning.has(g.id)) return;
+  assigning.add(g.id);
+  try {
+    const members = await guild.members.fetch();
+    for (const mem of members.values()) {
+      if (g.status !== 'running' || !g.pingRoleId) break;
+      if (mem.user.bot || g.entries.includes(mem.id) || mem.roles.cache.has(g.pingRoleId)) continue; // katılanlara verilmez
+      await mem.roles.add(g.pingRoleId, 'Çekiliş bildirim rolü').catch(() => null);
+    }
+    if (g.pingRoleId) { g.pingDone = true; save(); }
+  } catch (err) { console.error('[ÇEKİLİŞ] bildirim rolü dağıtılamadı:', err.message); }
+  finally { assigning.delete(g.id); }
+}
+async function dropPingRole(client, g) {
+  const id = g.pingRoleId; if (!id) return;
+  g.pingRoleId = ''; save();
+  await client.guilds?.cache?.get(g.guildId)?.roles?.delete?.(id, 'Çekiliş bitti').catch(() => null);
+}
+// Rolü etiketleyerek katılmayanlara haber ver
+async function ping({ client, config, id }) {
+  const g = get(id);
+  if (!g || g.status !== 'running') return { error: baseMsg(config, 'gwNotRunning') };
+  if (!g.pingRoleId) return { error: baseMsg(config, 'gwNoPingRole') };
+  const ch = await fetchChannel(client, g.channelId);
+  if (!ch?.send) return { error: 'Kanal bulunamadı.' };
+  await ch.send({ content: baseMsg(config, 'gwPingText', { role: `<@&${g.pingRoleId}>`, prize: g.prize, url: g.url || '', ends: `<t:${unix(g.endsAt)}:R>` }), allowedMentions: { roles: [g.pingRoleId] } });
+  return { giveaway: g };
+}
+// Yeni gelen üye katılmadıysa bildirim rolünü alsın
+async function memberJoinedPing(member) {
+  if (member.user?.bot) return;
+  for (const g of runningFast()) {
+    if (g.guildId === member.guild.id && g.pingRoleId && !g.entries.includes(member.id)) await member.roles.add(g.pingRoleId, 'Çekiliş bildirim rolü').catch(() => null);
+  }
+}
+
+async function start({ client, config, channel, hostId, ms, winners, prize, roleId, requirements, extra }) {
+  const x = normExtra(extra);
   if (!config.giveaways.enabled) return { error: baseMsg(config, 'gwDisabled') };
   if (ms < MIN_MS || ms > MAX_MS) return { error: baseMsg(config, 'gwBadDuration') };
   if (!channel?.send) return { error: 'Kanal bulunamadı.' };
@@ -352,13 +439,21 @@ async function start({ client, config, channel, hostId, ms, winners, prize, role
   }
   const hostUser = await client.users.fetch(hostId).catch(() => null);
   if (!hostUser) return { error: baseMsg(config, 'gwBadHost') };
-  const g = { id: '', channelId: channel.id, guildId: channel.guild?.id || '', prize, winnersCount: winners, hostId: hostUser.id, hostTag: hostUser.username, roleId: roleId || '', endsAt: Date.now() + ms, createdAt: Date.now(), status: 'running', entries: [], winners: [], winnerTags: {}, wonAt: {}, claims: {}, requirements: req, progress: {}, checks: {}, replaced: {} };
+  if (x.pingName && process.env.GUILD_MEMBERS_INTENT !== 'true') return { error: baseMsg(config, 'gwPingNeedIntent') };
+  const g = { id: '', channelId: channel.id, guildId: channel.guild?.id || '', prize, winnersCount: winners, hostId: hostUser.id, hostTag: hostUser.username, roleId: roleId || '', endsAt: Date.now() + ms, createdAt: Date.now(), status: 'running', entries: [], winners: [], winnerTags: {}, wonAt: {}, claims: {}, requirements: req, progress: {}, checks: {}, replaced: {}, description: x.description, thumbnailUrl: x.thumbnailUrl, imageUrl: x.imageUrl, pingName: x.pingName, pingRoleId: '' };
+  if (x.pingName) { // katılmayanları etiketlemek için herkese verilen rol
+    const role = await channel.guild.roles.create({ name: x.pingName, mentionable: true, permissions: [], reason: `Çekiliş bildirim rolü: ${prize}` }).catch(err => ({ err }));
+    if (!role || role.err) return { error: baseMsg(config, 'gwPingRoleFail', { error: role?.err?.message || '?' }) };
+    g.pingRoleId = role.id;
+    if (x.remindMinutes > 0) g.remindAt = Math.max(g.endsAt - x.remindMinutes * 60000, Date.now() + 30000);
+  }
   const sent = await channel.send({ embeds: [runningEmbed(config, g)], components: joinRow(config, false, g) }).catch(err => ({ err }));
-  if (!sent || sent.err) return { error: `Çekiliş mesajı gönderilemedi: ${sent?.err?.message || 'bilinmeyen hata'}` };
+  if (!sent || sent.err) { await dropPingRole(client, g); return { error: `Çekiliş mesajı gönderilemedi: ${sent?.err?.message || 'bilinmeyen hata'}` }; }
   g.id = sent.id;
   data().items[g.id] = g; save();
   await sent.edit({ embeds: [runningEmbed(config, g)], components: joinRow(config, false, g) }).catch(() => null); // ID'yi alt yazıya ve butonlara işle
   g.url = sent.url; save();
+  if (g.pingRoleId) assignAll(client, g).catch(() => null); // arka planda herkese ver
   return { giveaway: g, url: sent.url };
 }
 
@@ -373,6 +468,7 @@ async function handleJoin(interaction, config) {
   if (i >= 0) g.entries.splice(i, 1); else g.entries.push(interaction.user.id);
   save();
   const note = replyPrivate(interaction, mu(i >= 0 ? 'gwLeft' : 'gwJoined'));
+  if (g.pingRoleId && interaction.member?.roles) await (i >= 0 ? interaction.member.roles.add(g.pingRoleId) : interaction.member.roles.remove(g.pingRoleId)).catch(() => null); // katıldıysa rol alınır, ayrıldıysa geri verilir
   clearTimeout(editTimers.get(g.id)); // çok katılım olunca mesajı her seferinde değil, 3 sn sonra bir kez güncelle
   editTimers.set(g.id, setTimeout(() => { editTimers.delete(g.id); interaction.message.edit({ embeds: [runningEmbed(config, g)] }).catch(() => null); }, 3000));
   return note;
@@ -599,6 +695,7 @@ async function finish({ client, config, id }) {
   if (!g || g.status !== 'running') return { error: baseMsg(config, 'gwNotRunning') };
   ensure(g);
   g.status = 'ended'; g.endedAt = Date.now();
+  await dropPingRole(client, g);
   flushVoice(g);
   g.winners = pick(g.entries, g.winnersCount);
   for (const w of g.winners) { g.wonAt[w] = Date.now(); g.winnerTags[w] = await tagOf(client, w); await checkAndStore({ client, config, g, userId: w }); }
@@ -639,6 +736,7 @@ async function cancel({ client, config, id }) {
   const g = get(id);
   if (!g || g.status !== 'running') return { error: baseMsg(config, 'gwNotRunning') };
   g.status = 'cancelled'; g.endedAt = Date.now(); save();
+  await dropPingRole(client, g);
   const ch = await fetchChannel(client, g.channelId);
   const orig = await ch?.messages?.fetch?.(g.id).catch(() => null);
   if (orig) {
@@ -648,7 +746,7 @@ async function cancel({ client, config, id }) {
   return { giveaway: g };
 }
 
-function remove(id) { const g = get(id); if (!g) return false; delete data().items[id]; save(); return true; }
+function remove(id) { const g = get(id); if (!g) return false; delete data().items[id]; (data().deleted ||= {})[id] = Date.now(); save(); return true; }
 
 // "Ödülünü Al": sadece kazanan basabilir -> çekiliş kategorisinde ödül talebi (ticket) açılır
 async function handleClaim(interaction, config, id) {
@@ -687,7 +785,7 @@ async function handleReroll(interaction, config, id) {
 }
 
 // Komutlar (yazıyla ve slash) ortak: metin döndürür
-async function runCommand({ action, config, client, channel, member, user, rest, requirements, hostId }) {
+async function runCommand({ action, config, client, channel, member, user, rest, requirements, hostId, extra }) {
   if (!config.giveaways.enabled) return { text: baseMsg(config, 'gwDisabled') };
   if (!isStaff(member, config)) return { text: baseMsg(config, 'gwStaffOnly') };
   const arg = String(rest || '').trim().split(/\s+/).filter(Boolean);
@@ -698,12 +796,13 @@ async function runCommand({ action, config, client, channel, member, user, rest,
       const p = parseStart(rest, !requirements);
       if (!p) return { text: baseMsg(config, 'gwUsage', { usage: '.gstart <süre> <kazanan> <ödül>' }) };
       if (!p.ms) return { text: baseMsg(config, 'gwBadDuration') };
-      const res = await start({ client, config, channel, hostId: hostId || p.host || config.giveaways.hostId || user.id, ms: p.ms, winners: p.winners, prize: p.prize, requirements: requirements ? cleanReq(requirements) : p.req });
+      const res = await start({ client, config, channel, hostId: hostId || p.host || config.giveaways.hostId || user.id, ms: p.ms, winners: p.winners, prize: p.prize, requirements: requirements ? cleanReq(requirements) : p.req, extra: { ...p.extra, ...(extra || {}) } });
       return { text: res.error || baseMsg(config, 'gwStarted', { url: res.url }) };
     }
     case 'gend': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const r = await finish({ client, config, id }); return { text: r.error || '✅' }; }
     case 'greroll': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const cnt = arg[arg[0] && /^\d{5,}$/.test(arg[0]) ? 1 : 0] || ''; const n = /^\d{1,2}$/.test(cnt) ? Number(cnt) : undefined; const r = await reroll({ client, config, id, count: n }); return { text: r.error || '✅' }; }
     case 'gcancel': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const r = await cancel({ client, config, id }); return { text: r.error || baseMsg(config, 'gwCancelled') }; }
+    case 'gping': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const r = await ping({ client, config, id }); return { text: r.error || baseMsg(config, 'gwPinged') }; }
     case 'glist': {
       const rows = running();
       if (!rows.length) return { text: baseMsg(config, 'gwListEmpty') };
@@ -722,7 +821,10 @@ function startGiveawayWatcher(client) {
   const tick = async () => {
     const { readConfig } = require('./config');
     const config = readConfig();
+    await refresh(); // başka kopyanın yazdığı çekilişleri / değişiklikleri birleştir
     for (const g of running()) {
+      if (g.pingRoleId && !g.pingDone) assignAll(client, g).catch(() => null); // yeniden başlatma sonrası dağıtıma devam
+      if (g.remindAt && !g.reminded && g.pingRoleId && Date.now() >= g.remindAt && g.endsAt > Date.now() && await db.claimOnce(`gwrem:${g.id}`)) { g.reminded = true; save(); await ping({ client, config, id: g.id }).catch(() => null); }
       if (g.endsAt > Date.now()) continue;
       if (!(await db.claimOnce(`gwend:${g.id}`))) continue;
       await finish({ client, config, id: g.id }).catch(err => console.error('[ÇEKİLİŞ] bitirilemedi:', err.message));
@@ -778,8 +880,8 @@ async function checkUser({ client, config, id, userId }) {
 const view = g => ({
   id: g.id, prize: g.prize, status: g.status, winnersCount: g.winnersCount, entries: g.entries.length,
   endsAt: g.endsAt, endedAt: g.endedAt || 0, createdAt: g.createdAt || 0, hostTag: g.hostTag || '', channelId: g.channelId, url: g.url || '',
-  requirements: g.requirements || null,
+  requirements: g.requirements || null, hasPingRole: Boolean(g.pingRoleId), description: g.description || '',
   winners: g.winners.map(id => ({ id, tag: g.winnerTags?.[id] || id, claimed: Boolean(g.claims?.[id]), disq: g.checks?.[id]?.ok === false, failed: g.checks?.[id]?.failed || [] })),
 });
 
-module.exports = { parseDuration, parseStart, cleanReq, hasReq, list, running, get, start, finish, reroll, cancel, remove, handleJoin, handleStatus, handleInfo, handlePeople, handlePeopleSelect, setHost, handleClaim, handleReroll, runCommand, startGiveawayWatcher, view, detail, override, checkUser, trackMessage, voiceUpdate, onMemberJoin, onMemberLeave, flush };
+module.exports = { ping, memberJoinedPing, normExtra, syncFor, refresh, parseDuration, parseStart, cleanReq, hasReq, list, running, get, start, finish, reroll, cancel, remove, handleJoin, handleStatus, handleInfo, handlePeople, handlePeopleSelect, setHost, handleClaim, handleReroll, runCommand, startGiveawayWatcher, view, detail, override, checkUser, trackMessage, voiceUpdate, onMemberJoin, onMemberLeave, flush };

@@ -239,7 +239,7 @@ const handlers = {
     const channel = guild.channels.cache.get(String(body.channelId || '') || config.giveaways.channelId);
     if (!channel) throw new ApiError(400, 'Çekilişin yapılacağı kanalı seç (ya da Ayarlar\'da varsayılan kanalı belirle).');
     const ms = gw.parseDuration(body.duration);
-    const res = await gw.start({ client, config, channel, hostId: /^\d{5,25}$/.test(String(body.hostId || '').trim()) ? String(body.hostId).trim() : (config.giveaways.hostId || client.user.id), ms, winners: Math.min(Math.max(parseInt(body.winners, 10) || 1, 1), 20), prize: String(body.prize || '').trim().slice(0, 200), roleId: String(body.roleId || ''), requirements: body.requirements });
+    const res = await gw.start({ client, config, channel, hostId: /^\d{5,25}$/.test(String(body.hostId || '').trim()) ? String(body.hostId).trim() : (config.giveaways.hostId || client.user.id), ms, winners: Math.min(Math.max(parseInt(body.winners, 10) || 1, 1), 20), prize: String(body.prize || '').trim().slice(0, 200), roleId: String(body.roleId || ''), requirements: body.requirements, extra: { description: body.description, thumbnailUrl: body.thumbnailUrl ? await resolveMediaUrl(String(body.thumbnailUrl), 'Küçük görsel') : '', imageUrl: body.imageUrl ? await resolveMediaUrl(String(body.imageUrl), 'Büyük görsel') : '', pingName: body.pingName, remindMinutes: body.remindMinutes } });
     if (res.error) throw new ApiError(400, res.error);
     return { ok: true, message: 'Çekiliş başlatıldı.', url: res.url };
   },
@@ -282,6 +282,7 @@ const handlers = {
     rows.push(row('invites', 'Davet sayısı şartı', mem && mg, `${mem ? 'Server Members Intent açık' : 'Server Members Intent kapalı'} · ${mg ? 'Sunucuyu Yönet izni var' : 'Sunucuyu Yönet izni yok'}`, 'Developer Portal > Bot > Server Members Intent\'i aç, .env içine GUILD_MEMBERS_INTENT=true ekle, bota "Sunucuyu Yönet" izni ver ve botu yeniden başlat.'));
     return { rows };
   },
+  'POST giveaways/ping': async (client, body) => { const r = await gw.ping({ client, config: readConfig(), id: String(body.id || '') }); if (r.error) throw new ApiError(400, r.error); return { ok: true, message: 'Katılmayanlar etiketlendi.' }; },
   'POST giveaways/end': async (client, body) => { const r = await gw.finish({ client, config: readConfig(), id: String(body.id || '') }); if (r.error) throw new ApiError(400, r.error); return { ok: true, message: 'Çekiliş bitirildi.' }; },
   'POST giveaways/reroll': async (client, body) => { const r = await gw.reroll({ client, config: readConfig(), id: String(body.id || ''), count: body.count }); if (r.error) throw new ApiError(400, r.error); return { ok: true, message: 'Tekrar çekildi.' }; },
   'POST giveaways/cancel': async (client, body) => { const r = await gw.cancel({ client, config: readConfig(), id: String(body.id || '') }); if (r.error) throw new ApiError(400, r.error); return { ok: true, message: 'Çekiliş iptal edildi.' }; },

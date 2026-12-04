@@ -113,6 +113,7 @@ function gwRunningCard(it) {
     reqList(it.requirements).length ? h('div', { class: 'chips' }, reqList(it.requirements).map(x => h('span', { class: 'chip' }, x))) : h('div', { class: 'muted sm' }, 'Şart yok'),
     h('div', { class: 'acts', style: 'margin-top:10px' },
       h('button', { class: 'btn ghost sm', onclick: () => gwDetail(it.id) }, 'Ayrıntı'),
+      it.hasPingRole && h('button', { class: 'btn ghost sm', onclick: e => gwCall('admin/giveaways/ping', { id: it.id })(e.target) }, '🔔 Katılmayanları etiketle'),
       h('button', { class: 'btn sm', onclick: e => gwCall('admin/giveaways/end', { id: it.id }, 'Çekiliş şimdi bitirilsin mi?')(e.target) }, 'Şimdi bitir'),
       h('button', { class: 'btn ghost sm', onclick: e => gwCall('admin/giveaways/cancel', { id: it.id }, 'Çekiliş iptal edilsin mi?')(e.target) }, 'İptal')));
 }
@@ -120,7 +121,7 @@ function gwRunningCard(it) {
 /* ---------- 🎉 Çekiliş başlat ---------- */
 function gwStartPane() {
   const g = cfg.giveaways;
-  const f = { channelId: g.channelId || '', duration: '1h', winners: 1, prize: '', hostId: '' };
+  const f = { channelId: g.channelId || '', duration: '1h', winners: 1, prize: '', hostId: '', description: '', thumbnailUrl: '', imageUrl: '', pingName: '', remindMinutes: 0 };
   const req = { roleIds: [], serverTag: false, statusText: '', voiceMinutes: 0, messages: 0, invites: 0 };
   const cmdEl = h('code', { class: 'cmd' });
   const sumEl = h('div', { class: 'chips' });
@@ -133,6 +134,8 @@ function gwStartPane() {
     req.roleIds.forEach(id => p.push(`rol=<@&${id}>`));
     if (/^\d{5,25}$/.test(f.hostId.trim())) p.push(`duzenleyen=${f.hostId.trim()}`);
     if (req.statusText) p.push(`durum=${req.statusText.replace(/\s+/g, '')}`);
+    if (f.pingName.trim()) p.push(`bildirim=${f.pingName.trim().replace(/\s+/g, '')}`);
+    if (f.remindMinutes) p.push(`hatirlat=${f.remindMinutes}`);
     cmdEl.textContent = `.gstart ${f.duration || '1h'} ${f.winners || 1} ${f.prize || 'Ödül'}${p.length ? ` | ${p.join(' ')}` : ''}`;
     const l = reqList(req);
     sumEl.replaceChildren(...(l.length ? l.map(x => h('span', { class: 'chip' }, x)) : [h('span', { class: 'muted sm' }, 'Şart yok: herkes katılabilir ve kazanan direkt geçerli sayılır.')]));
@@ -146,6 +149,8 @@ function gwStartPane() {
   hostIn.addEventListener('input', () => { f.hostId = hostIn.value.replace(/\D/g, ''); upd(); });
   const chan = picker(f, 'channelId', chanItems(), '— Varsayılan kanal —');
   chan.addEventListener('change', () => { f.channelId = chan.value; });
+  const tx = (label, key, ph, hint, multi) => { const i = multi ? h('textarea', { rows: 3, placeholder: ph || '' }) : h('input', { type: 'text', placeholder: ph || '' }); i.addEventListener('input', () => { f[key] = i.value; upd(); }); return field(label, i, hint); };
+  const remind = h('input', { type: 'number', min: 0, placeholder: '0 = kapalı' }); remind.addEventListener('input', () => { f.remindMinutes = Number(remind.value) || 0; upd(); });
   const durChips = h('div', { class: 'chips' }, [['30 dk', '30m'], ['1 saat', '1h'], ['6 saat', '6h'], ['1 gün', '1d'], ['3 gün', '3d'], ['7 gün', '7d']].map(([l, v]) =>
     h('button', { class: 'chip btn-chip', onclick: () => { dur.value = v; f.duration = v; upd(); } }, l)));
 
@@ -171,6 +176,12 @@ function gwStartPane() {
         field('Süre', dur, 'Örn: 30m, 2h, 1d, 1h30m (en az 10 sn, en fazla 30 gün)'), field('Kazanan sayısı', win, 'En fazla 20.'),
         field('Düzenleyen (kullanıcı ID)', hostIn, 'Çekiliş mesajında "Düzenleyen" olarak bu kişi görünür. Discord\'da kullanıcıya sağ tıkla > ID\'yi kopyala. Boşsa Ayarlar\'daki varsayılan düzenleyen, o da boşsa bot görünür.')),
       durChips),
+    h('div', { class: 'card' }, h('h2', {}, 'Görünüm ve bildirim (isteğe bağlı)'),
+      h('div', { class: 'grid2' },
+        tx('Açıklama', 'description', 'Yazarsan bu çekilişin embed\'inde görünür; boş bırakırsan Çekiliş mesajları sekmesindeki varsayılan açıklama kullanılır', '', true),
+        h('div', {}, tx('Küçük görsel (thumbnail)', 'thumbnailUrl', 'https://… (boşsa Çekiliş mesajları sekmesindeki)', 'Tenor/Giphy sayfa linki de olur, GIF adresine çevrilir.'), tx('Büyük görsel', 'imageUrl', 'https://…', '')),
+        tx('Bildirim rolü adı', 'pingName', 'Örn: 3ayliknitro', 'Doluysa bu adla rol oluşturulur ve herkese verilir; çekilişe katılandan alınır, ayrılırsa geri verilir; çekiliş bitince silinir. Böylece sadece katılmayanları etiketlersin. Büyük sunucuda dağıtım dakikalar sürebilir. Gerekli: Server Members Intent + .env GUILD_MEMBERS_INTENT=true, botta "Rolleri Yönet" izni.'),
+        field('Bitmeden kaç dk önce katılmayanları etiketle', remind, 'Sadece bildirim rolü varken çalışır; 0 = otomatik etiketleme yok. İstediğin an "🔔 Katılmayanları etiketle" butonuyla da etiketleyebilirsin.'))),
     h('div', { class: 'card' }, h('h2', {}, 'Şartlar (isteğe bağlı)'),
       h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'Herkes katılabilir; çekiliş bitince kazananlar kontrol edilir. Şartı yapmayan kazanan, sonuç mesajında yine kazanan görünür ama "Ödülünü Al"a basınca "kazanmadın" der; yetkili "Tekrar çek" yapınca yerine yeni kazanan seçilir. Önceki geçerli kazananlar kendi mesajındaki butonla ödülünü almaya devam eder. Kullanıcılar çekiliş mesajındaki "Şartlarım" butonuyla durumlarına bakabilir.'),
       h('div', { class: 'chips', style: 'margin-bottom:12px' }, h('span', { class: 'muted sm' }, 'Hazır şablonlar:'),
@@ -179,7 +190,7 @@ function gwStartPane() {
     h('div', { class: 'card' }, h('h2', {}, 'Özet'), sumEl,
       h('p', { class: 'hint', style: 'margin:12px 0 6px' }, 'Aynısını Discord\'da yazıyla başlatmak istersen:'), cmdEl,
       h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn accent', onclick: e => act(e.target, async () => {
-        const r = await api('admin/giveaways/start', { channelId: f.channelId, duration: f.duration, winners: f.winners, prize: f.prize, hostId: f.hostId, requirements: req });
+        const r = await api('admin/giveaways/start', { channelId: f.channelId, duration: f.duration, winners: f.winners, prize: f.prize, hostId: f.hostId, requirements: req, description: f.description, thumbnailUrl: f.thumbnailUrl, imageUrl: f.imageUrl, pingName: f.pingName, remindMinutes: f.remindMinutes });
         await gwReload(); return r;
       }) }, '🎉 Çekilişi başlat'))));
 }
@@ -211,6 +222,7 @@ function gwListPane() {
         h('td', {}, gwDate(it.status === 'running' ? it.endsAt : it.endedAt || it.endsAt)),
         h('td', {}, h('div', { class: 'acts' },
           h('button', { class: 'btn ghost sm', onclick: () => gwDetail(it.id) }, 'Ayrıntı'),
+          it.status === 'running' && it.hasPingRole && h('button', { class: 'btn ghost sm', onclick: e => gwCall('admin/giveaways/ping', { id: it.id })(e.target) }, '🔔 Etiketle'),
           it.status === 'running' && h('button', { class: 'btn sm', onclick: e => gwCall('admin/giveaways/end', { id: it.id })(e.target) }, 'Şimdi bitir'),
           it.status === 'running' && h('button', { class: 'btn ghost sm', onclick: e => gwCall('admin/giveaways/cancel', { id: it.id }, 'Çekiliş iptal edilsin mi?')(e.target) }, 'İptal'),
           it.status === 'ended' && h('button', { class: 'btn sm', onclick: e => gwCall('admin/giveaways/reroll', { id: it.id })(e.target) }, 'Tekrar çek'),

@@ -62,6 +62,15 @@ function get(key, fallback = null) {
   return readJson(FILES[key], fallback);
 }
 
+// Mongo'daki güncel kaydı okur (birden fazla bot kopyası varsa diğerinin yazdığını görmek için). Dosya modunda yerel dosya.
+async function reload(key) {
+  if (mode !== 'mongo') return get(key, null);
+  try {
+    const doc = await coll.findOne({ _id: key });
+    return doc ? doc.data : null;
+  } catch { return null; }
+}
+
 function set(key, data) {
   if (mode === 'mongo') { cache.set(key, data); persist(key, data); return; }
   writeJson(FILES[key], data);
@@ -95,4 +104,4 @@ async function close() {
 
 const getMode = () => mode;
 const getLastError = () => lastError;
-module.exports = { init, get, set, putBlob, getBlob, claimOnce, close, getMode, getLastError };
+module.exports = { init, get, set, reload, putBlob, getBlob, claimOnce, close, getMode, getLastError };

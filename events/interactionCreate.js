@@ -12,6 +12,7 @@ async function handleButton(interaction, config) {
   const id = interaction.customId;
   if (id.startsWith('transcript-dl:')) return t.handleTranscriptDownload(interaction, config, id.slice('transcript-dl:'.length));
   if (id.startsWith('ticket-faq-go:')) return t.handleOpenButton(interaction, config, id.slice('ticket-faq-go:'.length), { skipFaq: true });
+  if (id.startsWith('gw-')) await gw.syncFor(interaction); // başka bot kopyası oluşturduysa güncel kaydı çek
   if (id === 'gw-join') return gw.handleJoin(interaction, config);
   if (id === 'gw-status') return gw.handleStatus(interaction, config);
   if (id.startsWith('gw-info:')) return gw.handleInfo(interaction, config, id.slice(8));
@@ -35,7 +36,7 @@ async function handleButton(interaction, config) {
 
 // Açılır listeden kategori seçildiğinde: buton tıklamasıyla aynı akış (form varsa modal, yoksa direkt ticket).
 async function handleSelect(interaction, config) {
-  if (interaction.customId.startsWith('gw-pf:') || interaction.customId.startsWith('gw-ps:')) return gw.handlePeopleSelect(interaction, config);
+  if (interaction.customId.startsWith('gw-pf:') || interaction.customId.startsWith('gw-ps:')) { await gw.syncFor(interaction); return gw.handlePeopleSelect(interaction, config); }
   if (interaction.customId.startsWith('ticket-pick:')) { const [, a, d] = interaction.customId.split(':'); return cb.handlePick(interaction, config, a, d); }
   if (interaction.customId.startsWith('ticket-custom-move:')) return cb.handleCustomMove(interaction, config, interaction.customId.slice('ticket-custom-move:'.length));
   if (interaction.customId.startsWith('ticket-custom-prio:')) return cb.handleCustomPriority(interaction, config, interaction.customId.slice('ticket-custom-prio:'.length));
