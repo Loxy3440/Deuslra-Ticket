@@ -504,9 +504,53 @@ function gwGuidePane() {
       tbl(['Komut', 'Ne yapar'], [
         [h('code', {}, '.gstart 1d 2 Nitro | invite=2 mesaj=50'), 'Çekiliş başlatır (süre, kazanan sayısı, ödül, | sonrası şartlar)'],
         [h('code', {}, '.gend [ID]'), 'Çekilişi hemen bitirir'], [h('code', {}, '.greroll [ID] [adet]'), 'Tekrar çeker (adet yazmazsan düşen kazanan sayısı kadar)'],
-        [h('code', {}, '.gcancel [ID]'), 'Çekilişi iptal eder'], [h('code', {}, '.glist'), 'Çalışan çekilişleri listeler'],
-        [h('code', {}, '/cekilis baslat | bitir | tekrar | iptal | liste'), 'Slash karşılıkları (şartlar: rol, tag, durum, ses, mesaj, invite seçenekleri)']]),
+        [h('code', {}, '.gcancel [ID]'), 'Çekilişi iptal eder'], [h('code', {}, '.glist'), 'Çalışan çekilişleri listeler'], [h('code', {}, '.gkanit [ID] <link/yazı>'), 'Kanıt ekler (görsel için komutla birlikte dosya yükle)'],
+        [h('code', {}, '/cekilis baslat | kanit | bitir | tekrar | iptal | liste'), 'Slash karşılıkları (şartlar: rol, tag, durum, ses, mesaj, invite seçenekleri)']]),
       h('p', { class: 'hint', style: 'margin-top:8px' }, 'Yazıyla komutlar için MESSAGE_CONTENT_INTENT açık olmalı ve komutlar Destek bölümündeki "Komutlar" sekmesinden açık olmalı.')));
+}
+
+
+/* ---------- 🧾 Kanıtlar ---------- */
+const gwSelectedProof = { id: '' };
+function gwProofPane() {
+  const sel = h('select', {});
+  const out = h('div', {});
+  const fileToData = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error('Dosya okunamadı.')); r.readAsDataURL(f); });
+  const draw = () => {
+    const cur = sel.value || gwSelectedProof.id;
+    sel.replaceChildren(...gwItems.map(it => h('option', { value: it.id }, `${it.status === 'running' ? '🟢' : it.status === 'ended' ? '🏁' : '🚫'} ${it.prize} · ${it.id}`)));
+    if (gwItems.some(it => it.id === cur)) sel.value = cur;
+    gwSelectedProof.id = sel.value;
+    const it = gwItems.find(x => x.id === sel.value);
+    if (gwError) return out.replaceChildren(h('div', { class: 'banner bad' }, gwError));
+    if (!it) return out.replaceChildren(h('div', { class: 'empty' }, 'Önce bir çekiliş başlat.'));
+    const text = h('textarea', { rows: 3, maxLength: 500, placeholder: 'Link (https://…) ya da yazı. Her satır ayrı kanıt olur. Görsel linkleri (.png .jpg .gif .webp) butona basınca resim olarak görünür.' });
+    const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', multiple: true });
+    const list = (it.proofs || []).length ? h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {}, it.proofs.map((p, i) => h('tr', {},
+      h('td', {}, String(i + 1)),
+      h('td', {}, p.type === 'image' ? `🖼️ ${p.name || 'görsel'} (${Math.round(p.size / 1024)} KB)` : p.type === 'link' ? `🔗 ${p.value}` : `📝 ${p.value}`),
+      h('td', {}, h('button', { class: 'btn danger sm', onclick: e => gwCall('admin/giveaways/proof/delete', { id: it.id, proofId: p.id }, 'Bu kanıt silinsin mi?')(e.target) }, 'Sil'))))))) : h('div', { class: 'empty' }, 'Bu çekilişe henüz kanıt eklenmemiş.');
+    out.replaceChildren(
+      h('p', { class: 'hint' }, `${(it.proofs || []).length} / 12 kanıt. Kanıt eklenince çekiliş mesajında "Kanıt" butonu çıkar; herkes basıp sadece kendisi görecek şekilde (gizli) bakabilir. Görseller en fazla 4 MB (png, jpg, gif, webp).`),
+      list,
+      h('div', { class: 'card', style: 'margin-top:12px' }, h('h3', {}, 'Link / yazı ekle'), text,
+        h('div', { class: 'acts', style: 'margin-top:8px' }, h('button', { class: 'btn sm', onclick: async e => {
+          const lines = text.value.split('\n').map(x => x.trim()).filter(Boolean);
+          if (!lines.length) return toast('Bir şey yaz.', 'err');
+          await act(e.target, async () => { let r; for (const v of lines) r = await api('admin/giveaways/proof/add', { id: it.id, type: /^https?:\/\/\S+$/i.test(v) ? 'link' : 'text', value: v }); text.value = ''; await gwReload(); return r; });
+        } }, 'Ekle'))),
+      h('div', { class: 'card', style: 'margin-top:12px' }, h('h3', {}, 'Görsel yükle'), file,
+        h('div', { class: 'acts', style: 'margin-top:8px' }, h('button', { class: 'btn sm', onclick: async e => {
+          const files = [...file.files];
+          if (!files.length) return toast('Görsel seç.', 'err');
+          if (files.some(f => f.size > 4 * 1024 * 1024)) return toast('Görseller en fazla 4 MB olmalı.', 'err');
+          await act(e.target, async () => { let r; for (const f of files) r = await api('admin/giveaways/proof/add', { id: it.id, type: 'image', name: f.name, data: await fileToData(f) }); file.value = ''; await gwReload(); return r; });
+        } }, 'Yükle'))));
+  };
+  sel.addEventListener('change', () => { gwSelectedProof.id = sel.value; draw(); });
+  gwSubs.push(draw);
+  draw();
+  return h('div', {}, h('div', { class: 'card' }, h('h2', {}, '🧾 Kanıtlar'), h('label', {}, 'Çekiliş'), sel), out);
 }
 
 /* Çekiliş bölümünün sekmeleri: [id, ikon, ad, panel kurucusu, açılınca çalışacak işlev] */
@@ -516,6 +560,7 @@ function gwTabs() {
     ['gwoverview', '📊', 'Genel bakış', gwOverviewPane],
     ['gwstart', '🎉', 'Çekiliş başlat', gwStartPane],
     ['gwlist', '📋', 'Çekilişler', gwListPane],
+    ['gwproof', '🧾', 'Kanıtlar', gwProofPane],
     ['gwstats', '📈', 'İstatistikler', gwStatsPane],
     ['gwsettings', '⚙️', 'Ayarlar', gwSettingsPane],
     ['gwbuttons', '🔘', 'Butonlar', gwButtonsPane],

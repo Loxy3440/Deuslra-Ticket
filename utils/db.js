@@ -89,6 +89,11 @@ async function getBlob(key) {
   return readJson(path.join(BLOB_DIR, `${safeKey(key)}.json`), null);
 }
 
+async function delBlob(key) {
+  if (mode === 'mongo') { await blobs.deleteOne({ _id: key }); return; }
+  try { fs.unlinkSync(path.join(BLOB_DIR, `${safeKey(key)}.json`)); } catch { /* yok */ }
+}
+
 // Aynı olayı (etkileşim / mesaj) birden fazla bot kopyası görürse sadece biri işlesin diye:
 // ilk gelen true alır, diğerleri false alır. Tek kopya / dosya modunda hep true.
 async function claimOnce(key) {
@@ -104,4 +109,4 @@ async function close() {
 
 const getMode = () => mode;
 const getLastError = () => lastError;
-module.exports = { init, get, set, reload, putBlob, getBlob, claimOnce, close, getMode, getLastError };
+module.exports = { init, get, set, reload, putBlob, getBlob, delBlob, claimOnce, close, getMode, getLastError };

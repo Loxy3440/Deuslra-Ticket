@@ -138,7 +138,7 @@ async function handleApi(req, res, url, client) {
     if (!isAuthed(req)) throw new ApiError(401, 'Giriş yapmalısın.');
     const handler = handlers[`${method} ${route.slice('admin/'.length)}`];
     if (!handler) throw new ApiError(404, 'Bulunamadı.');
-    const body = method === 'POST' ? await readBody(req) : {};
+    const body = method === 'POST' ? await readBody(req, route === 'admin/giveaways/proof/add' ? 7_000_000 : undefined) : {};
     return sendJson(res, 200, await handler(client, body));
   }
 

@@ -108,6 +108,11 @@ const ACTIONS = {
     desc: 'Çekilişe katılmayanları bildirim rolünü etiketleyerek uyarır (çekiliş bildirim rolüyle başlatılmış olmalı: ".gstart 1d 1 Nitro | bildirim=3ayliknitro" ya da panelden). ID yazmazsan en son çalışan çekiliş.',
     links: '',
   },
+  gkanit: {
+    label: 'Çekiliş kanıtı ekle', usage: '[çekiliş ID] <link veya yazı>', needsTicket: false, perm: 'staff',
+    desc: 'Çekilişe "Kanıt" butonunda görünecek kanıt ekler: link, yazı ya da mesaja eklediğin görsel (png/jpg/gif/webp, 4 MB). Örn: ".gkanit https://site.com/nitro.png" veya komutla birlikte dosya yükle. ID yazmazsan en son çalışan çekiliş. Panelde Çekiliş > Kanıtlar sekmesinden de eklenir.',
+    links: '',
+  },
   gend: {
     label: 'Çekilişi şimdi bitir', usage: '[çekiliş ID]', needsTicket: false, perm: 'staff',
     desc: 'Çalışan çekilişi hemen bitirir ve kazananları seçer. ID yazmazsan bu kanaldaki en son çekiliş bitirilir.',
@@ -178,6 +183,7 @@ const DEFAULT_COMMANDS = [
   mk('greroll', 'greroll', { description: 'Çekilişi tekrar çeker' }),
   mk('gcancel', 'gcancel', { description: 'Çekilişi iptal eder' }),
   mk('gping', 'gping', { description: 'Katılmayanları etiketler' }),
+  mk('gkanit', 'gkanit', { description: 'Çekilişe kanıt ekler' }),
   mk('glist', 'glist', { description: 'Çalışan çekilişleri listeler' }),
   mk('help', 'help', { description: 'Kullanabildiğin komutları listeler' }),
 ];

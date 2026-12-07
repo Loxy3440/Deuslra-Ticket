@@ -49,7 +49,7 @@ async function resolveUser(message, rest) {
 // Ortak eylem yürütücü: yazıyla komutlar ve ticket içi butonlar aynı kodu kullanır.
 // ctx: { config, cmd (action/name/response...), channel, guild, member, user, ticket, rest, targetUser, say, sendReply, usageOf }
 async function performAction(ctx) {
-  const { config, cmd, channel, guild, member, user, ticket, rest = '', say } = ctx;
+  const { config, cmd, channel, guild, member, user, ticket, rest = '', say, attachments } = ctx;
   const prefix = config.commands.prefix;
   const usageOf = ctx.usageOf || (() => '');
   const actor = { id: user.id, label: user.username, mention: `<@${user.id}>` };
@@ -250,8 +250,8 @@ async function performAction(ctx) {
       const text = r.error ? `❌ ${r.error}` : emo.reportText(r.summary);
       return wait?.edit ? wait.edit({ content: text, allowedMentions: { parse: [] } }).catch(() => say(text, { allowedMentions: { parse: [] } })) : say(text, { allowedMentions: { parse: [] } });
     }
-    case 'gstart': case 'gend': case 'greroll': case 'gcancel': case 'glist': case 'gping': {
-      const r = await require('./giveaways').runCommand({ action: sw, config, client: guild.client, channel, member, user, rest });
+    case 'gstart': case 'gend': case 'greroll': case 'gcancel': case 'glist': case 'gping': case 'gkanit': {
+      const r = await require('./giveaways').runCommand({ action: sw, config, client: guild.client, channel, member, user, rest, attachments });
       return say(r.text, { allowedMentions: { parse: [] } });
     }
     case 'help': {
@@ -304,7 +304,7 @@ async function runCommand({ message, config, cmd, rest }) {
   };
   const hideInvocation = () => message.delete().catch(() => null);
   const fetchUser = id => message.client.users.fetch(id).catch(() => null);
-  return performAction({ config, cmd, channel, guild: message.guild, member: message.member, user: message.author, ticket, rest, targetUser, say, sendReply, usageOf, hideInvocation, fetchUser });
+  return performAction({ config, cmd, channel, guild: message.guild, member: message.member, user: message.author, ticket, rest, targetUser, say, sendReply, usageOf, hideInvocation, fetchUser, attachments: [...(message.attachments?.values?.() || [])] });
 }
 
 module.exports = { findCommand, runCommand, performAction, canUse, lastUse, priorityLabel };

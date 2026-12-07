@@ -1,4 +1,4 @@
-const { ActionRowBuilder, ActivityType, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits, StringSelectMenuBuilder } = require('discord.js');
+const { ActionRowBuilder, ActivityType, AttachmentBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits, StringSelectMenuBuilder } = require('discord.js');
 const { okEmoji } = require('./openMessages');
 const db = require('./db');
 const { msg: baseMsg } = require('./messages');
@@ -370,9 +370,10 @@ const joinRow = (config, disabled = false, g = null) => {
   const btns = [gwBtn(config, 'join', 'gw-join', disabled)];
   if (g && hasReq(g)) btns.push(gwBtn(config, 'status', 'gw-status', disabled));
   if (g) btns.push(gwBtn(config, 'info', `gw-info:${g.id || ''}`), gwBtn(config, 'people', `gw-people:${g.id || ''}:0:all:join`));
+  if (g?.proofs?.length) btns.push(gwBtn(config, 'proof', `gw-proof:${g.id}`));
   return [new ActionRowBuilder().addComponents(...btns.filter(Boolean))];
 };
-const resultRow = (config, id) => [new ActionRowBuilder().addComponents(...[gwBtn(config, 'claim', `gw-claim:${id}`), gwBtn(config, 'reroll', `gw-reroll:${id}`), gwBtn(config, 'info', `gw-info:${id}`)].filter(Boolean))];
+const resultRow = (config, id, g = null) => [new ActionRowBuilder().addComponents(...[gwBtn(config, 'claim', `gw-claim:${id}`), gwBtn(config, 'reroll', `gw-reroll:${id}`), gwBtn(config, 'info', `gw-info:${id}`), (g || get(id))?.proofs?.length ? gwBtn(config, 'proof', `gw-proof:${id}`) : null].filter(Boolean))];
 
 async function fetchChannel(client, id) { return client.channels.cache.get(id) || (await client.channels.fetch(id).catch(() => null)); }
 async function tagOf(client, id) { return (await client.users.fetch(id).catch(() => null))?.username || id; }
@@ -480,6 +481,7 @@ const BTN = { // id: [yazı anahtarı, emoji anahtarı, renk anahtarı, gösterm
   join: ['gwJoinBtn', 'gwEmojiJoin', 'gwColorJoin', null, 'Katıl'], status: ['gwStatusBtn', 'gwEmojiStatus', 'gwColorStatus', 'gwShowStatus', 'Şartlarım'],
   info: ['gwInfoBtn', 'gwEmojiInfo', 'gwColorInfo', 'gwShowInfo', 'Detaylar'], people: ['gwPeopleBtn', 'gwEmojiPeople', 'gwColorPeople', 'gwShowPeople', 'Katılımcılar'],
   claim: ['gwClaimBtn', 'gwEmojiClaim', 'gwColorClaim', null, 'Ödülünü Al'], reroll: ['gwRerollBtn', 'gwEmojiReroll', 'gwColorReroll', null, 'Tekrar Çek'],
+  proof: ['gwProofBtn', 'gwEmojiProof', 'gwColorProof', 'gwShowProof', 'Kanıt'],
   refresh: ['gwRefreshBtn', 'gwEmojiRefresh', 'gwColorRefresh', null, 'Yenile'],
 };
 const isOff = v => /^(hay[ıi]r|no|false|0|kapal[ıi]|off)$/i.test(String(v || '').trim());
@@ -676,7 +678,7 @@ async function postResult({ client, config, g, ids, header }) {
   if (!ch?.send) return null;
   const embed = resultEmbed(config, g, ids);
   const content = `${header ? `${header}\n` : ''}${ids.map(id => `<@${id}>`).join(' ')}`.slice(0, 2000);
-  const sent = await ch.send({ content, embeds: [embed], components: resultRow(config, g.id), allowedMentions: { users: ids } }).catch(() => null);
+  const sent = await ch.send({ content, embeds: [embed], components: resultRow(config, g.id, g), allowedMentions: { users: ids } }).catch(() => null);
   if (sent) { g.resultMessageId = sent.id; g.resultUrl = sent.url; (g.results ||= []).push({ id: sent.id, ids: [...ids] }); }
   return sent;
 }
@@ -784,8 +786,113 @@ async function handleReroll(interaction, config, id) {
   return replyPrivate(interaction, res.error || baseMsg(config, 'gwRerolled', { winners: '1' }));
 }
 
+// ---------- Kanıt (ödülün varlığını gösteren görsel / link / yazı) ----------
+const PROOF_MAX = 12, PROOF_IMG_MAX = 4 * 1024 * 1024, PROOF_TEXT_MAX = 500;
+const proofKey = (gid, pid) => `gwproof:${gid}:${pid}`;
+const IMG_EXT = /\.(png|jpe?g|gif|webp)(\?[^\s]*)?$/i;
+function sniffImage(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return { mime: 'image/png', ext: 'png' };
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { mime: 'image/jpeg', ext: 'jpg' };
+  if (buf.slice(0, 3).toString() === 'GIF') return { mime: 'image/gif', ext: 'gif' };
+  if (buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP') return { mime: 'image/webp', ext: 'webp' };
+  return null;
+}
+// type: text | link | image. Döner: { ok, proof } | { error }
+async function addProof({ client, config, id, type, value, name, buffer }) {
+  await refresh();
+  const g = get(id);
+  if (!g) return { error: baseMsg(config, 'gwNotRunning') };
+  g.proofs ||= [];
+  if (g.proofs.length >= PROOF_MAX) return { error: baseMsg(config, 'gwProofLimit', { max: String(PROOF_MAX) }) };
+  const proof = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type, addedAt: Date.now() };
+  if (type === 'image') {
+    const kind = sniffImage(buffer);
+    if (!kind || buffer.length > PROOF_IMG_MAX) return { error: baseMsg(config, 'gwProofBadImage') };
+    await db.putBlob(proofKey(g.id, proof.id), { mime: kind.mime, name: String(name || 'kanit').slice(0, 80), b64: buffer.toString('base64'), createdAt: Date.now() });
+    Object.assign(proof, { mime: kind.mime, ext: kind.ext, name: String(name || 'kanit').slice(0, 80), size: buffer.length });
+  } else if (type === 'link') {
+    const u = httpUrl(value);
+    if (!u) return { error: baseMsg(config, 'gwProofBadLink') };
+    proof.value = u;
+  } else {
+    const t = String(value || '').trim().slice(0, PROOF_TEXT_MAX);
+    if (!t) return { error: baseMsg(config, 'gwProofBadText') };
+    proof.type = 'text'; proof.value = t;
+  }
+  g.proofs.push(proof);
+  save();
+  await refreshButtons(client, config, g);
+  return { ok: true, proof, count: g.proofs.length };
+}
+async function removeProof({ client, config, id, proofId }) {
+  await refresh();
+  const g = get(id);
+  const i = g?.proofs?.findIndex(p => p.id === proofId) ?? -1;
+  if (i < 0) return { error: 'Kanıt bulunamadı.' };
+  const [p] = g.proofs.splice(i, 1);
+  if (p.type === 'image') await db.delBlob(proofKey(g.id, p.id)).catch(() => null);
+  save();
+  await refreshButtons(client, config, g);
+  return { ok: true };
+}
+// Çekiliş / sonuç mesajlarındaki butonları kanıt sayısına göre günceller (yoksa gizler)
+async function refreshButtons(client, config, g) {
+  if (!client) return;
+  try {
+    const ch = await fetchChannel(client, g.channelId);
+    if (!ch?.messages) return;
+    const ids = [g.id, ...(g.results || []).map(r => r.id)];
+    for (const mid of [...new Set(ids)]) {
+      const m = await ch.messages.fetch(mid).catch(() => null);
+      if (!m?.editable) continue;
+      await m.edit({ components: mid === g.id ? joinRow(config, g.status !== 'running', g) : resultRow(config, g.id, g) }).catch(() => null);
+    }
+  } catch { /* buton güncellenemese de kanıt kaydedilmiştir */ }
+}
+const proofView = p => ({ id: p.id, type: p.type, value: p.value || '', name: p.name || '', size: p.size || 0, addedAt: p.addedAt });
+async function handleProof(interaction, config, rest) {
+  const gid = String(rest || '').split(':')[0];
+  const g = get(gid) || get(interaction.message?.id);
+  await interaction.deferReply({ ephemeral: true }).catch(() => null);
+  const proofs = g?.proofs || [];
+  if (!g || !proofs.length) return replyPrivate(interaction, baseMsg(config, 'gwProofEmpty'));
+  const color = config.colors?.main;
+  const lines = [], imgs = []; // imgs: { url?, file? }
+  let n = 0;
+  for (const p of proofs) {
+    n++;
+    if (p.type === 'text') lines.push(`**${n}.** ${p.value}`);
+    else if (p.type === 'link') { lines.push(`**${n}.** ${p.value}`); if (IMG_EXT.test(p.value)) imgs.push({ n, url: p.value }); }
+    else if (p.type === 'image') {
+      const b = await db.getBlob(proofKey(g.id, p.id)).catch(() => null);
+      if (!b?.b64) { lines.push(`**${n}.** ⚠️ görsel bulunamadı`); continue; }
+      lines.push(`**${n}.** 🖼️ ${p.name || 'görsel'}`);
+      imgs.push({ n, buf: Buffer.from(b.b64, 'base64'), fname: `kanit-${n}.${p.ext || 'png'}` });
+    }
+  }
+  const head = new EmbedBuilder().setTitle(baseMsg(config, 'gwProofTitle', { prize: g.prize }).slice(0, 256)).setDescription(lines.join('\n').slice(0, 4000) || '—');
+  if (color) head.setColor(color);
+  // Discord: bir mesajda en fazla 10 embed ve ~8MB dosya
+  const batches = [];
+  let cur = { embeds: [head], files: [], size: 0 };
+  for (const im of imgs) {
+    const sz = im.buf?.length || 0;
+    if (cur.embeds.length >= 6 || cur.size + sz > 7_000_000) { batches.push(cur); cur = { embeds: [], files: [], size: 0 }; }
+    const e = new EmbedBuilder().setFooter({ text: `Kanıt ${im.n}` });
+    if (color) e.setColor(color);
+    if (im.buf) { e.setImage(`attachment://${im.fname}`); cur.files.push(new AttachmentBuilder(im.buf, { name: im.fname })); cur.size += sz; }
+    else e.setImage(im.url);
+    cur.embeds.push(e);
+  }
+  batches.push(cur);
+  const [first, ...more] = batches;
+  await interaction.editReply({ content: '', embeds: first.embeds, files: first.files, components: [] }).catch(() => null);
+  for (const b of more) await interaction.followUp({ embeds: b.embeds, files: b.files, ephemeral: true }).catch(() => null);
+}
+
 // Komutlar (yazıyla ve slash) ortak: metin döndürür
-async function runCommand({ action, config, client, channel, member, user, rest, requirements, hostId, extra }) {
+async function runCommand({ action, config, client, channel, member, user, rest, requirements, hostId, extra, attachments }) {
   if (!config.giveaways.enabled) return { text: baseMsg(config, 'gwDisabled') };
   if (!isStaff(member, config)) return { text: baseMsg(config, 'gwStaffOnly') };
   const arg = String(rest || '').trim().split(/\s+/).filter(Boolean);
@@ -803,6 +910,26 @@ async function runCommand({ action, config, client, channel, member, user, rest,
     case 'greroll': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const cnt = arg[arg[0] && /^\d{5,}$/.test(arg[0]) ? 1 : 0] || ''; const n = /^\d{1,2}$/.test(cnt) ? Number(cnt) : undefined; const r = await reroll({ client, config, id, count: n }); return { text: r.error || '✅' }; }
     case 'gcancel': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const r = await cancel({ client, config, id }); return { text: r.error || baseMsg(config, 'gwCancelled') }; }
     case 'gping': { const id = pickId(); if (!id) return { text: baseMsg(config, 'gwNotRunning') }; const r = await ping({ client, config, id }); return { text: r.error || baseMsg(config, 'gwPinged') }; }
+    case 'gkanit': {
+      const usage = baseMsg(config, 'gwUsage', { usage: '.gkanit [çekiliş ID] <link veya yazı> (görsel için mesaja dosya ekle)' });
+      const id = pickId();
+      if (!id) return { text: baseMsg(config, 'gwNotRunning') };
+      const text = String(rest || '').trim().replace(/^\d{5,}\s*/, '');
+      const files = (attachments || []).filter(a => /^image\//.test(a.contentType || '') || IMG_EXT.test(a.name || ''));
+      if (!text && !files.length) return { text: usage };
+      const out = [];
+      for (const a of files.slice(0, 5)) {
+        let buf = null;
+        try { if (a.size <= PROOF_IMG_MAX) { const r = await fetch(a.url); buf = Buffer.from(await r.arrayBuffer()); } } catch { /* indirilemedi */ }
+        const r = buf ? await addProof({ client, config, id, type: 'image', name: a.name, buffer: buf }) : { error: baseMsg(config, 'gwProofBadImage') };
+        out.push(r.error ? `❌ ${a.name}: ${r.error}` : `✅ ${a.name}`);
+      }
+      if (text) for (const line of text.split(/\n+/).map(x => x.trim()).filter(Boolean)) {
+        const r = await addProof({ client, config, id, type: httpUrl(line) && !/\s/.test(line) ? 'link' : 'text', value: line });
+        out.push(r.error ? `❌ ${r.error}` : baseMsg(config, 'gwProofAdded', { count: String(r.count) }));
+      }
+      return { text: out.join('\n').slice(0, 1900) };
+    }
     case 'glist': {
       const rows = running();
       if (!rows.length) return { text: baseMsg(config, 'gwListEmpty') };
@@ -880,8 +1007,8 @@ async function checkUser({ client, config, id, userId }) {
 const view = g => ({
   id: g.id, prize: g.prize, status: g.status, winnersCount: g.winnersCount, entries: g.entries.length,
   endsAt: g.endsAt, endedAt: g.endedAt || 0, createdAt: g.createdAt || 0, hostTag: g.hostTag || '', channelId: g.channelId, url: g.url || '',
-  requirements: g.requirements || null, hasPingRole: Boolean(g.pingRoleId), description: g.description || '',
+  requirements: g.requirements || null, hasPingRole: Boolean(g.pingRoleId), description: g.description || '', proofs: (g.proofs || []).map(proofView),
   winners: g.winners.map(id => ({ id, tag: g.winnerTags?.[id] || id, claimed: Boolean(g.claims?.[id]), disq: g.checks?.[id]?.ok === false, failed: g.checks?.[id]?.failed || [] })),
 });
 
-module.exports = { ping, memberJoinedPing, normExtra, syncFor, refresh, parseDuration, parseStart, cleanReq, hasReq, list, running, get, start, finish, reroll, cancel, remove, handleJoin, handleStatus, handleInfo, handlePeople, handlePeopleSelect, setHost, handleClaim, handleReroll, runCommand, startGiveawayWatcher, view, detail, override, checkUser, trackMessage, voiceUpdate, onMemberJoin, onMemberLeave, flush };
+module.exports = { ping, memberJoinedPing, normExtra, syncFor, refresh, parseDuration, parseStart, cleanReq, hasReq, list, running, get, start, finish, reroll, cancel, remove, handleJoin, handleStatus, handleInfo, handlePeople, handlePeopleSelect, setHost, handleClaim, handleReroll, handleProof, addProof, removeProof, runCommand, startGiveawayWatcher, view, detail, override, checkUser, trackMessage, voiceUpdate, onMemberJoin, onMemberLeave, flush };

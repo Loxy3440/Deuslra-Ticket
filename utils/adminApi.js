@@ -282,6 +282,19 @@ const handlers = {
     rows.push(row('invites', 'Davet sayısı şartı', mem && mg, `${mem ? 'Server Members Intent açık' : 'Server Members Intent kapalı'} · ${mg ? 'Sunucuyu Yönet izni var' : 'Sunucuyu Yönet izni yok'}`, 'Developer Portal > Bot > Server Members Intent\'i aç, .env içine GUILD_MEMBERS_INTENT=true ekle, bota "Sunucuyu Yönet" izni ver ve botu yeniden başlat.'));
     return { rows };
   },
+  'POST giveaways/proof/add': async (client, body) => {
+    const id = String(body.id || ''), type = ['text', 'link', 'image'].includes(body.type) ? body.type : 'text';
+    let buffer = null;
+    if (type === 'image') {
+      const m = /^data:image\/[a-z+.-]+;base64,([A-Za-z0-9+/=]+)$/i.exec(String(body.data || ''));
+      if (!m) throw new ApiError(400, 'Görsel okunamadı.');
+      buffer = Buffer.from(m[1], 'base64');
+    }
+    const r = await gw.addProof({ client, config: readConfig(), id, type, value: body.value, name: body.name, buffer });
+    if (r.error) throw new ApiError(400, r.error);
+    return { ok: true, message: 'Kanıt eklendi.', count: r.count };
+  },
+  'POST giveaways/proof/delete': async (client, body) => { const r = await gw.removeProof({ client, config: readConfig(), id: String(body.id || ''), proofId: String(body.proofId || '') }); if (r.error) throw new ApiError(400, r.error); return { ok: true, message: 'Kanıt silindi.' }; },
   'POST giveaways/ping': async (client, body) => { const r = await gw.ping({ client, config: readConfig(), id: String(body.id || '') }); if (r.error) throw new ApiError(400, r.error); return { ok: true, message: 'Katılmayanlar etiketlendi.' }; },
   'POST giveaways/end': async (client, body) => { const r = await gw.finish({ client, config: readConfig(), id: String(body.id || '') }); if (r.error) throw new ApiError(400, r.error); return { ok: true, message: 'Çekiliş bitirildi.' }; },
   'POST giveaways/reroll': async (client, body) => { const r = await gw.reroll({ client, config: readConfig(), id: String(body.id || ''), count: body.count }); if (r.error) throw new ApiError(400, r.error); return { ok: true, message: 'Tekrar çekildi.' }; },
