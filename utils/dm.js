@@ -62,6 +62,14 @@ async function payload(job, user, guild) {
   if (job.file) { const b = await db.getBlob(fkey(job.id)); if (b?.b64) out.files = [new AttachmentBuilder(Buffer.from(b.b64, 'base64'), { name: b.name || job.file.name })]; }
   return out;
 }
+// Üyeleri alır: önbellek doluysa onu kullanır (art arda fetch Discord'da zaman aşımına düşebiliyor), değilse uzun süreli fetch dener
+async function getMembers(guild) {
+  if (guild.members.cache.size >= Math.max(2, (guild.memberCount || 0) * 0.98)) return { members: guild.members.cache };
+  try { return { members: await guild.members.fetch({ time: 120000 }) }; } catch (err) {
+    if (guild.members.cache.size > 1) return { members: guild.members.cache, partial: true, err: err.message };
+    return { err: err.code === 'GuildMembersTimeout' ? 'Discord üyeleri zamanında göndermedi, biraz sonra tekrar dene' : err.message };
+  }
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Tek kullanıcıya gönder. Döner: 'sent' | 'closed' | 'failed'
 async function sendTo(user, out) {
@@ -103,8 +111,8 @@ async function runJob(client, id) {
       return;
     }
     if (!guild) { await patch(id, j => { j.status = 'failed'; j.finishedAt = Date.now(); }); return report(client, job, '❌ DM gönderimi başlatılamadı: sunucu bulunamadı.'); }
-    const all = await guild.members.fetch().catch(() => null);
-    if (!all) { await patch(id, j => { j.status = 'failed'; j.finishedAt = Date.now(); }); return report(client, job, '❌ Üyeler alınamadı. Developer Portal\'da "Server Members Intent" ve .env\'de GUILD_MEMBERS_INTENT=true açık olmalı.'); }
+    const got = await getMembers(guild), all = got.members;
+    if (!all) { await patch(id, j => { j.status = 'failed'; j.finishedAt = Date.now(); }); return report(client, job, `❌ Üyeler alınamadı: ${got.err}. (Intent'ler açıksa genelde birkaç dakika sonra tekrar denemek yeter.)`); }
     const ids = [...all.values()].filter(m => !m.user.bot && (!job.roleId || m.roles.cache.has(job.roleId))).map(m => m.id).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
     const total = ids.length;
     const todo = ids.filter(x => BigInt(x) > BigInt(job.lastId || '0'));
@@ -170,8 +178,8 @@ async function cmdDmAll(interaction, config) {
   if (process.env.GUILD_MEMBERS_INTENT !== 'true' && isStaff(interaction.member, config)) return interaction.reply({ content: 'Herkese DM için `.env`/Render\'da `GUILD_MEMBERS_INTENT=true` olmalı ve Developer Portal > Bot > "Server Members Intent" açık olmalı.', ephemeral: true });
   const p = await prepare(interaction, config); if (!p) return;
   const role = interaction.options.getRole('rol');
-  const members = await interaction.guild.members.fetch().catch(() => null);
-  if (!members) return interaction.editReply('Üyeler alınamadı (Server Members Intent kapalı olabilir).');
+  const got = await getMembers(interaction.guild), members = got.members;
+  if (!members) return interaction.editReply(`Üyeler alınamadı: ${got.err}`);
   const count = [...members.values()].filter(m => !m.user.bot && (!role || m.roles.cache.has(role.id))).length;
   if (!count) return interaction.editReply('Bu kritere uyan üye yok.');
   const id = await createJob({ kind: 'dmall', status: 'draft', interaction, content: p.content, file: p.file, runAt: p.later ? p.runAt : Date.now(), roleId: role?.id || '' });
