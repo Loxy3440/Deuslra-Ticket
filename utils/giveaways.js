@@ -363,15 +363,39 @@ const endedEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ..
   desc: g.winners.length ? undefined : baseMsg(config, 'gwNoEntries') });
 const cancelledEmbed = (config, g) => templEmbed(config, g, tplVars(config, g), { ...RUN_KEYS, titleKey: 'gwCancelTitle', descKey: 'gwCancelDesc', colorKey: 'gwCancelColor', defColor: config.colors.danger || config.colors.warning });
 // Sonuç / tekrar çek mesajı: altta her kazananın şartları yapıp yapmadığı yazar
-const resultEmbed = (config, g, ids) => templEmbed(config, g, tplVars(config, g, { ids }), {
-  titleKey: 'gwResTitle', descKey: 'gwResBody', colorKey: 'gwResColor', authorKey: 'gwResAuthor', thumbKey: 'gwResThumb', imageKey: 'gwResImage', footerKey: 'gwResFooter', orderKey: 'gwResOrder', fields: RES_FIELDS, defColor: config.colors.success });
+// ---------- Kazananın profili: pp (küçük resim), banner (büyük resim), isim (üst yazı) ----------
+const lookOn = config => !isOff(baseMsg(config, 'gwResLook'));
+async function cacheLooks(client, g, ids) {
+  g.looks ||= {};
+  for (const id of ids.slice(0, 1)) { // görünüm ilk kazananın profilinden
+    try {
+      const u = await client.users.fetch(id, { force: true }); // banner için zorunlu
+      g.looks[id] = { name: u.globalName || u.username || id, avatar: u.displayAvatarURL?.({ size: 256, extension: 'png' }) || '', banner: u.bannerURL?.({ size: 1024, extension: 'png' }) || '', accent: u.hexAccentColor || '' };
+    } catch { /* profil alınamazsa şablon görünür */ }
+  }
+}
+function applyLook(config, g, ids, e) {
+  if (!lookOn(config)) return e;
+  const l = g.looks?.[ids[0]];
+  if (!l) return e;
+  if (l.avatar) e.setThumbnail(l.avatar);
+  if (l.banner) e.setImage(l.banner);
+  else if (l.accent && hexColor(l.accent) != null) e.setColor(hexColor(l.accent));
+  if (!e.data.author?.name) e.setAuthor({ name: (ids.length > 1 ? `${l.name} +${ids.length - 1}` : l.name).slice(0, 256), ...(l.avatar ? { iconURL: l.avatar } : {}) });
+  return e;
+}
+const resultEmbed = (config, g, ids) => applyLook(config, g, ids, templEmbed(config, g, tplVars(config, g, { ids }), {
+  titleKey: 'gwResTitle', descKey: 'gwResBody', colorKey: 'gwResColor', authorKey: 'gwResAuthor', thumbKey: 'gwResThumb', imageKey: 'gwResImage', footerKey: 'gwResFooter', orderKey: 'gwResOrder', fields: RES_FIELDS, defColor: config.colors.success }));
 
 const joinRow = (config, disabled = false, g = null) => {
   const btns = [gwBtn(config, 'join', 'gw-join', disabled)];
   if (g && hasReq(g)) btns.push(gwBtn(config, 'status', 'gw-status', disabled));
   if (g) btns.push(gwBtn(config, 'info', `gw-info:${g.id || ''}`), gwBtn(config, 'people', `gw-people:${g.id || ''}:0:all:join`));
   if (g?.proofs?.length) btns.push(gwBtn(config, 'proof', `gw-proof:${g.id}`));
-  return [new ActionRowBuilder().addComponents(...btns.filter(Boolean))];
+  if (g?.pingRoleId && g.status === 'running') btns.push(gwBtn(config, 'ping', `gw-ping:${g.id}`, disabled));
+  const all = btns.filter(Boolean), rows = [];
+  for (let i = 0; i < all.length && rows.length < 5; i += 5) rows.push(new ActionRowBuilder().addComponents(...all.slice(i, i + 5)));
+  return rows;
 };
 const resultRow = (config, id, g = null) => [new ActionRowBuilder().addComponents(...[gwBtn(config, 'claim', `gw-claim:${id}`), gwBtn(config, 'reroll', `gw-reroll:${id}`), gwBtn(config, 'info', `gw-info:${id}`), (g || get(id))?.proofs?.length ? gwBtn(config, 'proof', `gw-proof:${id}`) : null].filter(Boolean))];
 
@@ -481,6 +505,7 @@ const BTN = { // id: [yazı anahtarı, emoji anahtarı, renk anahtarı, gösterm
   join: ['gwJoinBtn', 'gwEmojiJoin', 'gwColorJoin', null, 'Katıl'], status: ['gwStatusBtn', 'gwEmojiStatus', 'gwColorStatus', 'gwShowStatus', 'Şartlarım'],
   info: ['gwInfoBtn', 'gwEmojiInfo', 'gwColorInfo', 'gwShowInfo', 'Detaylar'], people: ['gwPeopleBtn', 'gwEmojiPeople', 'gwColorPeople', 'gwShowPeople', 'Katılımcılar'],
   claim: ['gwClaimBtn', 'gwEmojiClaim', 'gwColorClaim', null, 'Ödülünü Al'], reroll: ['gwRerollBtn', 'gwEmojiReroll', 'gwColorReroll', null, 'Tekrar Çek'],
+  ping: ['gwPingBtn', 'gwEmojiPing', 'gwColorPing', 'gwShowPing', 'Etiketle'],
   proof: ['gwProofBtn', 'gwEmojiProof', 'gwColorProof', 'gwShowProof', 'Kanıt'],
   refresh: ['gwRefreshBtn', 'gwEmojiRefresh', 'gwColorRefresh', null, 'Yenile'],
 };
@@ -676,6 +701,7 @@ async function handleStatus(interaction, config) {
 async function postResult({ client, config, g, ids, header }) {
   const ch = await fetchChannel(client, g.channelId);
   if (!ch?.send) return null;
+  await cacheLooks(client, g, ids);
   const embed = resultEmbed(config, g, ids);
   const content = `${header ? `${header}\n` : ''}${ids.map(id => `<@${id}>`).join(' ')}`.slice(0, 2000);
   const sent = await ch.send({ content, embeds: [embed], components: resultRow(config, g.id, g), allowedMentions: { users: ids } }).catch(() => null);
@@ -779,6 +805,13 @@ async function handleClaim(interaction, config, id) {
   return replyPrivate(interaction, mu('gwClaimOpened', { channel: `${res.channel}` }));
 }
 
+async function handlePing(interaction, config, rest) {
+  if (!isStaff(interaction.member, config)) return replyPrivate(interaction, baseMsg(config, 'gwStaffOnly'));
+  await interaction.deferReply({ ephemeral: true }).catch(() => null);
+  const id = String(rest || '').split(':')[0] || interaction.message?.id;
+  const r = await ping({ client: interaction.client, config, id });
+  return replyPrivate(interaction, r.error || baseMsg(config, 'gwPinged'));
+}
 async function handleReroll(interaction, config, id) {
   if (!isStaff(interaction.member, config)) return replyPrivate(interaction, baseMsg(config, 'gwStaffOnly'));
   await interaction.deferReply({ ephemeral: true }).catch(() => null);
@@ -857,7 +890,7 @@ async function handleProof(interaction, config, rest) {
   await interaction.deferReply({ ephemeral: true }).catch(() => null);
   const proofs = g?.proofs || [];
   if (!g || !proofs.length) return replyPrivate(interaction, baseMsg(config, 'gwProofEmpty'));
-  const color = config.colors?.main;
+  const color = hexColor(baseMsg(config, 'gwProofColor')) ?? config.colors?.main;
   const lines = [], imgs = []; // imgs: { url?, file? }
   let n = 0;
   for (const p of proofs) {
@@ -871,7 +904,7 @@ async function handleProof(interaction, config, rest) {
       imgs.push({ n, buf: Buffer.from(b.b64, 'base64'), fname: `kanit-${n}.${p.ext || 'png'}` });
     }
   }
-  const head = new EmbedBuilder().setTitle(baseMsg(config, 'gwProofTitle', { prize: g.prize }).slice(0, 256)).setDescription(lines.join('\n').slice(0, 4000) || '—');
+  const head = new EmbedBuilder().setTitle(baseMsg(config, 'gwProofTitle', { prize: g.prize }).slice(0, 256)).setDescription([baseMsg(config, 'gwProofIntro', { prize: g.prize }).trim(), lines.join('\n')].filter(Boolean).join('\n\n').slice(0, 4000) || '—');
   if (color) head.setColor(color);
   // Discord: bir mesajda en fazla 10 embed ve ~8MB dosya
   const batches = [];
@@ -1011,4 +1044,4 @@ const view = g => ({
   winners: g.winners.map(id => ({ id, tag: g.winnerTags?.[id] || id, claimed: Boolean(g.claims?.[id]), disq: g.checks?.[id]?.ok === false, failed: g.checks?.[id]?.failed || [] })),
 });
 
-module.exports = { ping, memberJoinedPing, normExtra, syncFor, refresh, parseDuration, parseStart, cleanReq, hasReq, list, running, get, start, finish, reroll, cancel, remove, handleJoin, handleStatus, handleInfo, handlePeople, handlePeopleSelect, setHost, handleClaim, handleReroll, handleProof, addProof, removeProof, runCommand, startGiveawayWatcher, view, detail, override, checkUser, trackMessage, voiceUpdate, onMemberJoin, onMemberLeave, flush };
+module.exports = { ping, memberJoinedPing, normExtra, syncFor, refresh, parseDuration, parseStart, cleanReq, hasReq, list, running, get, start, finish, reroll, cancel, remove, handleJoin, handleStatus, handleInfo, handlePeople, handlePeopleSelect, setHost, handleClaim, handleReroll, handlePing, handleProof, addProof, removeProof, runCommand, startGiveawayWatcher, view, detail, override, checkUser, trackMessage, voiceUpdate, onMemberJoin, onMemberLeave, flush };

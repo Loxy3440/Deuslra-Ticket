@@ -326,6 +326,8 @@ const GW_BTN_ROWS = [
   ['Ödülünü Al', 'Sonuç mesajında (kazananlar)', 'gwClaimBtn', 'gwEmojiClaim', 'gwColorClaim', null],
   ['Tekrar Çek', 'Sonuç mesajında (yetkililer)', 'gwRerollBtn', 'gwEmojiReroll', 'gwColorReroll', null],
   ['Yenile', 'Detaylar ve Katılımcılar penceresinde', 'gwRefreshBtn', 'gwEmojiRefresh', 'gwColorRefresh', null],
+  ['Kanıt', 'Çalışan çekiliş ve sonuç mesajında (kanıt eklenince çıkar)', 'gwProofBtn', 'gwEmojiProof', 'gwColorProof', 'gwShowProof'],
+  ['Etiketle', 'Çalışan çekiliş mesajında (bildirim rolü varsa; sadece yetkililer basabilir)', 'gwPingBtn', 'gwEmojiPing', 'gwColorPing', 'gwShowPing'],
   ['Çekiliş mesajı (link)', 'Detaylar penceresinde, çekiliş mesajına götürür (rengi Discord belirler)', 'gwJumpBtn', 'gwEmojiJump', null, null],
 ];
 const GW_COLORS = { primary: 'Mavi', secondary: 'Gri', success: 'Yeşil', danger: 'Kırmızı' };
@@ -341,8 +343,8 @@ function gwButtonsPane() {
     const row = (...items) => h('div', { style: 'margin:6px 0 12px;display:flex;gap:6px;flex-wrap:wrap' }, items.filter(Boolean));
     const nav = k => h('span', { class: `dc-btn ${val('gwColorNav')}` }, gwEmojiOk(val(`gwEmoji${k}`)) && val(`gwEmoji${k}`) ? val(`gwEmoji${k}`) : '•');
     prevBox.replaceChildren(
-      h('p', { class: 'hint' }, 'Çalışan çekiliş mesajı'), row(b(0), b(1), b(2), b(3)),
-      h('p', { class: 'hint' }, 'Sonuç mesajı'), row(b(4), b(5), b(2)),
+      h('p', { class: 'hint' }, 'Çalışan çekiliş mesajı'), row(b(0), b(1), b(2), b(3), b(7, true), b(8, true)),
+      h('p', { class: 'hint' }, 'Sonuç mesajı'), row(b(4), b(5), b(2), b(7, true)),
       h('p', { class: 'hint' }, 'Detaylar penceresi'), row(b(6), b(3), chip(val('gwJumpBtn'), gwEmojiOk(val('gwEmojiJump')) ? val('gwEmojiJump') : '', 'secondary')),
       h('p', { class: 'hint' }, 'Katılımcılar penceresi (sayfa butonları)'), row(nav('First'), nav('Prev'), h('span', { class: 'dc-btn secondary' }, '1 / 4'), nav('Next'), nav('Last')));
   };
