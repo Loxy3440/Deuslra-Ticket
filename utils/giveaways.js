@@ -1,6 +1,7 @@
 const { ActionRowBuilder, ActivityType, AttachmentBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits, StringSelectMenuBuilder } = require('discord.js');
 const { okEmoji } = require('./openMessages');
 const db = require('./db');
+const { renderWinnerCard } = require('./winnerCard');
 const { msg: baseMsg } = require('./messages');
 const { isStaff } = require('./permissions');
 const { replyPrivate } = require('./replies');
@@ -378,11 +379,20 @@ function applyLook(config, g, ids, e) {
   if (!lookOn(config)) return e;
   const l = g.looks?.[ids[0]];
   if (!l) return e;
-  if (l.avatar) e.setThumbnail(l.avatar);
+  if (l.card) { e.setImage('attachment://kazanan.png'); return e; } // kart: banner arka plan + pp + isim tek resimde
+  if (l.avatar) e.setThumbnail(l.avatar); // kart çizilemezse sade görünüm
   if (l.banner) e.setImage(l.banner);
   else if (l.accent && hexColor(l.accent) != null) e.setColor(hexColor(l.accent));
   if (!e.data.author?.name) e.setAuthor({ name: (ids.length > 1 ? `${l.name} +${ids.length - 1}` : l.name).slice(0, 256), ...(l.avatar ? { iconURL: l.avatar } : {}) });
   return e;
+}
+async function winnerFiles(config, g, ids) {
+  if (!lookOn(config)) return [];
+  const l = g.looks?.[ids[0]];
+  if (!l) return [];
+  const buf = await renderWinnerCard({ name: ids.length > 1 ? `${l.name} +${ids.length - 1}` : l.name, avatar: l.avatar, banner: l.banner, accent: l.accent, label: baseMsg(config, 'gwResCardLabel'), prize: g.prize });
+  l.card = Boolean(buf);
+  return buf ? [new AttachmentBuilder(buf, { name: 'kazanan.png' })] : [];
 }
 const resultEmbed = (config, g, ids) => applyLook(config, g, ids, templEmbed(config, g, tplVars(config, g, { ids }), {
   titleKey: 'gwResTitle', descKey: 'gwResBody', colorKey: 'gwResColor', authorKey: 'gwResAuthor', thumbKey: 'gwResThumb', imageKey: 'gwResImage', footerKey: 'gwResFooter', orderKey: 'gwResOrder', fields: RES_FIELDS, defColor: config.colors.success }));
@@ -702,9 +712,10 @@ async function postResult({ client, config, g, ids, header }) {
   const ch = await fetchChannel(client, g.channelId);
   if (!ch?.send) return null;
   await cacheLooks(client, g, ids);
+  const files = await winnerFiles(config, g, ids);
   const embed = resultEmbed(config, g, ids);
   const content = `${header ? `${header}\n` : ''}${ids.map(id => `<@${id}>`).join(' ')}`.slice(0, 2000);
-  const sent = await ch.send({ content, embeds: [embed], components: resultRow(config, g.id, g), allowedMentions: { users: ids } }).catch(() => null);
+  const sent = await ch.send({ content, embeds: [embed], files, components: resultRow(config, g.id, g), allowedMentions: { users: ids } }).catch(() => null);
   if (sent) { g.resultMessageId = sent.id; g.resultUrl = sent.url; (g.results ||= []).push({ id: sent.id, ids: [...ids] }); }
   return sent;
 }

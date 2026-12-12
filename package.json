@@ -12,6 +12,7 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "discord.js": "^14.22.1",
     "dotenv": "^16.4.5",
     "mongodb": "^7.8.0"
