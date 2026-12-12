@@ -12,6 +12,7 @@ async function handleButton(interaction, config) {
   const id = interaction.customId;
   if (id.startsWith('transcript-dl:')) return t.handleTranscriptDownload(interaction, config, id.slice('transcript-dl:'.length));
   if (id.startsWith('ticket-faq-go:')) return t.handleOpenButton(interaction, config, id.slice('ticket-faq-go:'.length), { skipFaq: true });
+  if (id.startsWith('dm-')) { const [k, rid] = id.slice(3).split(':'); return require('../utils/dm').handleButton(interaction, config, k, rid); }
   if (id.startsWith('gw-')) await gw.syncFor(interaction); // başka bot kopyası oluşturduysa güncel kaydı çek
   if (id === 'gw-join') return gw.handleJoin(interaction, config);
   if (id === 'gw-status') return gw.handleStatus(interaction, config);

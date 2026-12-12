@@ -20,6 +20,7 @@ module.exports = {
     setClient(client);
     startInactivityWatcher(client);
     require('../utils/giveaways').startGiveawayWatcher(client);
+    require('../utils/dm').startWatcher(client);
     client.user.setPresence({ status: 'online', activities: [{ name: 'destek talepleri', type: ActivityType.Watching }] });
   },
 };
