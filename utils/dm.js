@@ -6,6 +6,8 @@ const { isStaff } = require('./permissions');
 const FILE_MAX = 8 * 1024 * 1024, MAX_DELAY = 30 * 86400e3, GAP = 1200, DRAFT_TTL = 15 * 60e3;
 const fkey = id => `dmfile:${id}`;
 const active = new Set();
+const replyOf = new Map(); // iş id -> komutun yapıldığı etkileşim (sonuç oraya yazılsın)
+let lastErr = '';
 let timer = null;
 
 const load = async () => { const d = (await db.reload('dmjobs')) || db.get('dmjobs', null) || {}; if (!d.items) d.items = {}; return d; };
@@ -67,15 +69,21 @@ async function sendTo(user, out) {
     try { await user.send(out); return 'sent'; } catch (err) {
       if (err.code === 50007) return 'closed';
       if (err.code === 40003 && i === 0) { await sleep(30000); continue; } // çok hızlı DM açılıyor: bekle, bir kez daha dene
+      lastErr = `${err.code || ''} ${err.message || ''}`.trim();
       return 'failed';
     }
   }
   return 'failed';
 }
 
+// Sonuç önce komutun yazıldığı yere (gizli cevap), olmazsa kanala (etiketle), o da olmazsa DM'e yazılır
 async function report(client, job, text) {
+  const it = replyOf.get(job.id); replyOf.delete(job.id);
+  if (it && Date.now() - job.createdAt < 13 * 60e3) { const ok = await it.followUp({ content: text, ephemeral: true, allowedMentions: { parse: [] } }).then(() => true).catch(() => false); if (ok) return; }
+  const ch = job.channelId ? await client.channels.fetch(job.channelId).catch(() => null) : null;
+  if (ch?.send && await ch.send({ content: `<@${job.createdBy}> ${text}`, allowedMentions: { users: [job.createdBy] } }).then(() => true).catch(() => false)) return;
   const u = await client.users.fetch(job.createdBy).catch(() => null);
-  if (u) await u.send({ content: text, allowedMentions: { parse: [] } }).catch(async () => { const ch = await client.channels.fetch(job.channelId).catch(() => null); ch?.send?.({ content: `<@${job.createdBy}> ${text}`, allowedMentions: { users: [job.createdBy] } }).catch(() => null); });
+  if (u) await u.send({ content: text, allowedMentions: { parse: [] } }).catch(() => null);
 }
 const patch = (id, fn) => mutate(items => { if (items[id]) fn(items[id]); return items[id]; });
 
@@ -91,7 +99,7 @@ async function runJob(client, id) {
       const user = await client.users.fetch(job.userId).catch(() => null);
       const res = user ? await sendTo(user, await payload(job, user, guild)) : 'failed';
       await patch(id, j => { j.status = 'done'; j.finishedAt = Date.now(); j.stats = { sent: res === 'sent' ? 1 : 0, closed: res === 'closed' ? 1 : 0, failed: res === 'failed' ? 1 : 0, total: 1 }; });
-      await report(client, job, res === 'sent' ? `✅ DM gönderildi: <@${job.userId}>` : res === 'closed' ? `⚠️ <@${job.userId}> DM'lerini kapatmış, mesaj gitmedi.` : `❌ <@${job.userId}> kişisine DM gönderilemedi.`);
+      await report(client, job, res === 'sent' ? `✅ DM gönderildi: <@${job.userId}>` : res === 'closed' ? `⚠️ <@${job.userId}> DM'lerini kapatmış, mesaj gitmedi.` : `❌ <@${job.userId}> kişisine DM gönderilemedi (${lastErr || 'bilinmeyen hata'}).`);
       return;
     }
     if (!guild) { await patch(id, j => { j.status = 'failed'; j.finishedAt = Date.now(); }); return report(client, job, '❌ DM gönderimi başlatılamadı: sunucu bulunamadı.'); }
@@ -155,6 +163,7 @@ async function cmdDm(interaction, config) {
   const id = await createJob({ kind: 'dm', status: 'scheduled', interaction, content: p.content, file: p.file, runAt: p.later ? p.runAt : Date.now(), userId: user.id });
   if (p.later) return interaction.editReply(`⏰ <@${user.id}> kişisine DM planlandı: ${when(p.runAt)}\nİptal için \`/dmplan\`.`);
   await interaction.editReply(`📨 <@${user.id}> kişisine DM gönderiliyor…`);
+  replyOf.set(id, interaction);
   runJob(interaction.client, id);
 }
 async function cmdDmAll(interaction, config) {
@@ -186,7 +195,7 @@ async function handleButton(interaction, config, kind, id) {
   const later = job.runAt > Date.now() + 5000;
   await patch(id, j => { j.status = 'scheduled'; if (!later) j.runAt = Date.now(); });
   await interaction.update({ content: later ? `⏰ Planlandı: ${when(job.runAt)}. İptal için \`/dmplan\`.` : '📨 Gönderim başladı. Bitince sana DM ile rapor gelecek (iptal: `/dmplan`).', components: [] });
-  if (!later && await db.claimOnce(`dmjob:${id}:scheduled:start`)) runJob(interaction.client, id);
+  if (!later && await db.claimOnce(`dmjob:${id}:scheduled:start`)) { replyOf.set(id, interaction); runJob(interaction.client, id); }
 }
 async function cmdPlan(interaction, config) {
   if (!isStaff(interaction.member, config)) return noStaff(interaction);
